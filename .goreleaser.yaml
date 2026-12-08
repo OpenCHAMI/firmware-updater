@@ -117,6 +117,7 @@ dockers:
     extra_files:
       - docker-entrypoint.sh
       - device-profiles
+      - .version
     build_flag_templates:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.created={{.Date}}"
@@ -140,6 +141,7 @@ dockers:
     extra_files:
       - docker-entrypoint.sh
       - device-profiles
+      - .version
     build_flag_templates:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.created={{.Date}}"

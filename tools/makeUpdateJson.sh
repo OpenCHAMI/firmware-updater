@@ -19,11 +19,8 @@ if [[ "$DRYRUN" != true && "$DRYRUN" != false ]]; then
     exit 1
 fi
 
-export PODID=`podman ps | grep openchami/firmware-updater | cut -f 1 -d ' '`
-export REGHOST=`podman exec -it $PODID "env" | grep FIRMWARE_UPDATER_REGISTRY_HOST | cut -f2 -d'=' | tr -d '\r' | sed 's#$#/firmware#'`
-
 MISSING_ENV=false
-for VARIABLE in FWSERVER REGHOST; do
+for VARIABLE in FWSERVER; do
     if [[ -z "${!VARIABLE:-}" ]]; then
         echo "error: set ${VARIABLE} to a nonempty value" >&2
         MISSING_ENV=true
@@ -52,7 +49,7 @@ jq --arg nodename "$NODE_NAME" --argjson dryruntf "$DRYRUN" \
     '.spec.targets[0].targetAddress = $nodename
      | .spec.dryrun = $dryruntf
      | .spec.serverProxyAddress = env.FWSERVER
-     | .spec.discovery.repository = env.REGHOST' \
+     | .spec.discovery = {}' \
     update.json > "$TEMP_FILE"
 
 mv -- "$TEMP_FILE" "$OUTPUT_FILE"

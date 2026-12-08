@@ -139,7 +139,7 @@ func (c *Client) DiscoverUpdateServiceAction(ctx context.Context) (string, error
 func (c *Client) DiscoverTargetsFromInventory(ctx context.Context, component string) ([]string, error) {
 	body, _, err := c.GetJSON(ctx, "/redfish/v1/UpdateService/FirmwareInventory")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("issue communicating with node %q reading firmware inventory: %w", c.targetAddress, err)
 	}
 
 	members, ok := body["Members"].([]interface{})
@@ -160,9 +160,12 @@ func (c *Client) DiscoverTargetsFromInventory(ctx context.Context, component str
 			continue
 		}
 
-		memberDetail, _, err := c.GetJSON(ctx, memberID)
+		memberDetail, status, err := c.GetJSON(ctx, memberID)
 		if err != nil {
-			continue
+			if status == http.StatusNotFound {
+				continue
+			}
+			return nil, fmt.Errorf("issue communicating with node %q reading firmware inventory member %q: %w", c.targetAddress, memberID, err)
 		}
 
 		if containsLower(memberDetail["Id"], componentLower) || containsLower(memberDetail["Name"], componentLower) || containsLower(memberDetail["Description"], componentLower) {

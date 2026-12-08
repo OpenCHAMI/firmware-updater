@@ -10,7 +10,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -97,12 +99,11 @@ func (r *FirmwareUpdateCampaignReconciler) reconcileFirmwareUpdateCampaign(ctx c
 		summary, childJobs := summarizeCampaignJobs(currentJobs)
 		campaign.Status.Summary = summary
 		campaign.Status.ChildJobs = childJobs
+		collectCampaignErrors(campaign)
 		return nil
 	}
 
-	activeTargets := buildActiveCampaignTargets(jobsByKey)
-
-	desiredJobs, err := r.desiredCampaignJobs(ctx, campaign, activeTargets)
+	desiredJobs, err := r.desiredCampaignJobs(ctx, campaign, jobsByKey)
 	if err != nil {
 		return fmt.Errorf("resolve desired campaign jobs: %w", err)
 	}
@@ -129,6 +130,7 @@ func (r *FirmwareUpdateCampaignReconciler) reconcileFirmwareUpdateCampaign(ctx c
 
 	campaign.Status.Summary = summary
 	campaign.Status.ChildJobs = childJobs
+	collectCampaignErrors(campaign)
 	campaign.Status.CampaignState = deriveCampaignState(summary)
 
 	return nil
@@ -175,7 +177,16 @@ func (r *FirmwareUpdateCampaignReconciler) reconcileDesiredCampaignJobs(ctx cont
 	return createdAny, nil
 }
 
-func (r *FirmwareUpdateCampaignReconciler) desiredCampaignJobs(ctx context.Context, campaign *v1.FirmwareUpdateCampaign, activeTargets map[string]bool) ([]desiredCampaignJob, error) {
+func collectCampaignErrors(campaign *v1.FirmwareUpdateCampaign) {
+	for _, child := range campaign.Status.ChildJobs {
+		if child.ErrorDetail != "" && !slices.Contains(campaign.Status.Errors, child.ErrorDetail) {
+			campaign.Status.Errors = append(campaign.Status.Errors, child.ErrorDetail)
+		}
+	}
+}
+
+func (r *FirmwareUpdateCampaignReconciler) desiredCampaignJobs(ctx context.Context, campaign *v1.FirmwareUpdateCampaign, jobsByKey map[string]*v1.FirmwareUpdateJob) ([]desiredCampaignJob, error) {
+	activeTargets := buildActiveCampaignTargets(jobsByKey)
 	if !isUniversalDiscoveryCampaign(campaign) {
 		desired := make([]desiredCampaignJob, 0, len(campaign.Spec.Targets))
 		for _, target := range campaign.Spec.Targets {
@@ -186,14 +197,10 @@ func (r *FirmwareUpdateCampaignReconciler) desiredCampaignJobs(ctx context.Conte
 			key := defaultCampaignChildKey(target.TargetAddress)
 			desired = append(desired, desiredCampaignJob{
 				key: key,
-				job: campaignToChildJob(campaign, target, key, campaign.Spec.OCIReference, campaign.Spec.Discovery, campaign.Spec.Component, nil),
+				job: campaignToChildJob(campaign, target, key, nil, campaign.Spec.Discovery, campaign.Spec.Component, nil),
 			})
 		}
 		return desired, nil
-	}
-
-	if campaign.Spec.Discovery == nil {
-		return nil, fmt.Errorf("universal discovery requires spec.discovery")
 	}
 
 	desired := make([]desiredCampaignJob, 0)
@@ -201,19 +208,28 @@ func (r *FirmwareUpdateCampaignReconciler) desiredCampaignJobs(ctx context.Conte
 		if activeTargets[target.TargetAddress] {
 			continue
 		}
+		// A target-level discovery failure has no component URI and uses the default key.
+		if _, failedDiscovery := jobsByKey[defaultCampaignChildKey(target.TargetAddress)]; failedDiscovery {
+			continue
+		}
 
 		updates, err := r.discoverTargetComponentUpdates(ctx, campaign, target)
 		if err != nil {
-			return nil, err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			key := defaultCampaignChildKey(target.TargetAddress)
+			job := campaignToChildJob(campaign, target, key, nil, campaign.Spec.Discovery, "", nil)
+			job.Status.JobState = v1.CampaignStateFailed
+			job.Status.ErrorDetail = err.Error()
+			desired = append(desired, desiredCampaignJob{key: key, job: job})
+			continue
 		}
 
 		for _, update := range updates {
 			key := universalCampaignChildKey(target.TargetAddress, update.TargetURI)
 			targets := []string{update.TargetURI}
 			ociReference := update.OCIReference
-			if ociReference == "" {
-				ociReference = campaign.Spec.Discovery.Repository
-			}
 			job := campaignToChildJob(campaign, target, key, &ociReference, nil, update.Identifier, targets)
 			applyDiscoveredComponentStatus(job, update)
 			desired = append(desired, desiredCampaignJob{
@@ -274,8 +290,7 @@ func (r *FirmwareUpdateCampaignReconciler) discoverTargetComponentUpdates(ctx co
 
 	updates := make([]discoveredComponentUpdate, 0, len(components))
 	for _, component := range components {
-		repositories := buildUniversalDiscoveryRepositories(campaign.Spec.Discovery.Repository, component.Identifier)
-		resolved, _, err := resolvePayloadFromInventoryRepositoriesWithBackoff(ctx, repositories, component.Targets, model, component.SoftwareID, component.InstalledVersion)
+		resolved, _, err := resolvePayloadFromInventoryWithBackoff(ctx, component.Targets, model, component.SoftwareID, component.InstalledVersion)
 		if err != nil {
 			if statusErr, ok := err.(*firmwareproxy.HTTPStatusError); ok && statusErr.StatusCode == http.StatusNotFound {
 				updates = append(updates, discoveredComponentUpdate{
@@ -305,10 +320,7 @@ func (r *FirmwareUpdateCampaignReconciler) discoverTargetComponentUpdates(ctx co
 }
 
 func campaignDiscoveryCacheKey(campaign *v1.FirmwareUpdateCampaign, target v1.FirmwareCampaignTarget) string {
-	repository := ""
-	if campaign.Spec.Discovery != nil {
-		repository = strings.TrimSpace(campaign.Spec.Discovery.Repository)
-	}
+	repository := os.Getenv(firmwareproxy.EnvRegistryHost)
 	return strings.Join([]string{campaign.Metadata.UID, repository, target.TargetAddress}, "|")
 }
 
@@ -371,13 +383,15 @@ func campaignToChildJob(campaign *v1.FirmwareUpdateCampaign, target v1.FirmwareC
 			// Child jobs inherit the campaign credentials section so a target
 			// without its own secretID resolves identically to the campaign.
 			Credentials:        campaign.Spec.Credentials,
-			OCIReference:       ociReference,
 			Discovery:          discovery,
 			Targets:            append([]string(nil), targets...),
 			Component:          component,
 			ServerProxyAddress: campaign.Spec.ServerProxyAddress,
 			DryRun:             campaign.Spec.DryRun,
 		},
+	}
+	if ociReference != nil {
+		job.Status.ResolvedReference = *ociReference
 	}
 
 	job.Metadata.Name = jobName
@@ -564,12 +578,12 @@ func campaignIsSettled(campaign *v1.FirmwareUpdateCampaign, jobsByKey map[string
 	return true
 }
 
-func resolvePayloadFromInventoryWithBackoff(ctx context.Context, repository string, targets []string, model, softwareID, installedVersion string) (firmwareproxy.DiscoveryResult, bool, error) {
+func resolvePayloadFromInventoryWithBackoff(ctx context.Context, targets []string, model, softwareID, installedVersion string) (firmwareproxy.DiscoveryResult, bool, error) {
 	var lastErr error
 	backoff := time.Second
 
 	for attempt := 1; attempt <= 4; attempt++ {
-		resolved, updateAvailable, err := firmwareproxy.ResolvePayloadFromInventory(ctx, repository, targets, model, softwareID, installedVersion)
+		resolved, updateAvailable, err := firmwareproxy.ResolvePayloadFromInventory(ctx, targets, model, softwareID, installedVersion)
 		if err == nil {
 			return resolved, updateAvailable, nil
 		}
@@ -586,39 +600,6 @@ func resolvePayloadFromInventoryWithBackoff(ctx context.Context, repository stri
 	}
 
 	return firmwareproxy.DiscoveryResult{}, false, lastErr
-}
-
-func resolvePayloadFromInventoryRepositoriesWithBackoff(ctx context.Context, repositories, targets []string, model, softwareID, installedVersion string) (firmwareproxy.DiscoveryResult, bool, error) {
-	var lastErr error
-	foundNoUpdate := false
-
-	for _, repository := range repositories {
-		resolved, updateAvailable, err := resolvePayloadFromInventoryWithBackoff(ctx, repository, targets, model, softwareID, installedVersion)
-		if err == nil {
-			if updateAvailable {
-				return resolved, true, nil
-			}
-			foundNoUpdate = true
-			return firmwareproxy.DiscoveryResult{}, false, nil
-		}
-
-		statusErr, ok := err.(*firmwareproxy.HTTPStatusError)
-		if ok && statusErr.StatusCode == http.StatusNotFound {
-			lastErr = err
-			continue
-		}
-
-		return firmwareproxy.DiscoveryResult{}, false, err
-	}
-
-	if foundNoUpdate {
-		return firmwareproxy.DiscoveryResult{}, false, nil
-	}
-	if lastErr != nil {
-		return firmwareproxy.DiscoveryResult{}, false, lastErr
-	}
-
-	return firmwareproxy.DiscoveryResult{}, false, &firmwareproxy.HTTPStatusError{StatusCode: http.StatusNotFound, Message: "no compatible firmware manifests found"}
 }
 
 func discoverInventoryComponentsWithBackoff(ctx context.Context, targetAddress, username, password string) ([]inventoryComponent, error) {
@@ -649,7 +630,7 @@ func discoverInventoryComponents(ctx context.Context, targetAddress, username, p
 	client := newRedfishClient(targetAddress, username, password)
 	inventory, _, err := client.GetJSON(ctx, "/redfish/v1/UpdateService/FirmwareInventory")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("issue communicating with node %q reading firmware inventory: %w", targetAddress, err)
 	}
 
 	members, ok := inventory["Members"].([]interface{})
@@ -669,9 +650,12 @@ func discoverInventoryComponents(ctx context.Context, targetAddress, username, p
 			continue
 		}
 
-		memberDetail, _, err := client.GetJSON(ctx, memberID)
+		memberDetail, status, err := client.GetJSON(ctx, memberID)
 		if err != nil {
-			continue
+			if status == http.StatusNotFound {
+				continue
+			}
+			return nil, fmt.Errorf("issue communicating with node %q reading firmware inventory member %q: %w", targetAddress, memberID, err)
 		}
 
 		identifier := firstNonEmptyString(
@@ -697,56 +681,7 @@ func discoverInventoryComponents(ctx context.Context, targetAddress, username, p
 }
 
 func isUniversalDiscoveryCampaign(campaign *v1.FirmwareUpdateCampaign) bool {
-	return campaign.Spec.OCIReference == nil && campaign.Spec.Discovery != nil && strings.TrimSpace(campaign.Spec.Component) == ""
-}
-
-func buildUniversalDiscoveryRepositories(baseRepository, componentIdentifier string) []string {
-	base := strings.TrimSpace(baseRepository)
-	if base == "" {
-		return nil
-	}
-
-	seen := make(map[string]struct{})
-	repositories := make([]string, 0, 3)
-	add := func(repository string) {
-		repository = strings.TrimSpace(repository)
-		if repository == "" {
-			return
-		}
-		if _, exists := seen[repository]; exists {
-			return
-		}
-		seen[repository] = struct{}{}
-		repositories = append(repositories, repository)
-	}
-
-	for _, slug := range componentRepositorySlugs(componentIdentifier) {
-		add(strings.TrimRight(base, "/") + "/" + slug)
-	}
-	add(base)
-
-	return repositories
-}
-
-func componentRepositorySlugs(componentIdentifier string) []string {
-	trimmed := strings.TrimSpace(strings.ToLower(componentIdentifier))
-	if trimmed == "" {
-		return nil
-	}
-
-	slug := campaignNameSanitizer.ReplaceAllString(trimmed, "-")
-	slug = strings.Trim(slug, "-")
-	if slug == "" {
-		return nil
-	}
-
-	results := []string{slug}
-	compact := strings.ReplaceAll(slug, "-", "")
-	if compact != slug {
-		results = append(results, compact)
-	}
-
-	return results
+	return strings.TrimSpace(campaign.Spec.Component) == ""
 }
 
 func defaultCampaignChildKey(targetAddress string) string {

@@ -15,10 +15,10 @@ The API is available under `/firmwareimages`.
 | Method | Endpoint | Description |
 |---|---|---|
 | `POST` | `/firmwareimages/` | Upload a firmware payload and metadata. |
-| `GET` | `/firmwareimages/?repository=...` | List images in one repository. |
+| `GET` | `/firmwareimages/` | List images in the configured repository. |
 | `GET` | `/firmwareimages/search?...` | Search image metadata. |
-| `GET` | `/firmwareimages/image?repository=...&tag=...` | Get one image's metadata. |
-| `DELETE` | `/firmwareimages/?repository=...&tag=...&force=false` | Delete an image manifest. |
+| `GET` | `/firmwareimages/image?tag=...` | Get one image's metadata. |
+| `DELETE` | `/firmwareimages/?tag=...&force=false` | Delete an image manifest. |
 
 Individual image responses use the standard Fabrica resource shape, and list/search responses return an array of these resources:
 
@@ -27,13 +27,13 @@ Individual image responses use the standard Fabrica resource shape, and list/sea
   "apiVersion": "hardware.fabrica.dev/v1",
   "kind": "FirmwareImage",
   "metadata": {
-    "name": "registry:5000/firmware/ilo:3.0.1",
+    "name": "registry:5000/firmware:3.0.1",
     "uid": "sha256:...",
     "createdAt": "2026-08-26T12:00:00Z",
     "updatedAt": "2026-08-26T12:00:00Z"
   },
   "spec": {
-    "repository": "registry:5000/firmware/ilo",
+    "repository": "registry:5000/firmware",
     "tag": "3.0.1",
     "version": "3.0.1",
     "filename": "dummy-firmware.bin",
@@ -54,36 +54,40 @@ Individual image responses use the standard Fabrica resource shape, and list/sea
 
 ## Registry Configuration
 
-Start the service with a registry root when you want list or search requests without an explicit `repository` parameter:
+Configure the complete OCI repository for all operations before starting the service:
 
 ```bash
+export FIRMWARE_UPDATER_REGISTRY_HOST=registry.example.com/firmware
 go run ./cmd/server serve \
   --port 8090 \
-  --registry-host registry.example.com \
   --database-url="file:hpc.db?cache=shared&_fk=1" \
   --secrets-file ./secrets.json
 ```
 
-The equivalent environment variable is:
+For a registry with a non-default port:
 
 ```bash
-export FIRMWARE_UPDATER_REGISTRY_HOST=registry.example.com
+export FIRMWARE_UPDATER_REGISTRY_HOST=registry.example.com:5000/firmware
 ```
 
-Every repository value must contain both a registry host and a repository path, such as `registry.example.com/firmware` or `registry:5000/firmware`. A value such as `registry:5000` is only a registry host and is not a complete repository.
+`FIRMWARE_UPDATER_REGISTRY_HOST` must include the host, optional port, and complete repository path, without a scheme, tag, or digest. API callers do not supply a repository: uploads, list, search, get, delete, and job/campaign discovery all use exactly this repository. The registry catalog and component subrepositories are not searched. Responses include the configured repository as informational metadata.
+
+The `repository` query parameter and upload metadata field, `spec.discovery.repository`, and `spec.ociReference` are no longer accepted. Jobs and campaigns always discover images using annotations. Migrate existing requests and stored jobs/campaigns before retrying them. The former `--registry-host` option is no longer supported.
+
+Campaigns default to automatic inventory discovery when `spec.discovery` and `spec.component` are omitted. An explicit `"discovery": {}` is equivalent. Component-specific campaigns still require discovery hardware model and version.
 
 ### Docker Compose
 
-Inside the Docker Compose network, the registry service is named `registry`:
+Inside the Docker Compose network, configure the updater to contact the registry service:
 
 ```text
-registry:5000/firmware
+FIRMWARE_UPDATER_REGISTRY_HOST=registry:5000/firmware
 ```
 
-From the host machine, use the published port:
+If running the updater directly on the host machine, use the published port:
 
 ```text
-localhost:5000/firmware
+FIRMWARE_UPDATER_REGISTRY_HOST=localhost:5000/firmware
 ```
 
 `localhost` inside the firmware-updater container refers to that container itself, not the registry container.
@@ -116,7 +120,6 @@ Credentials are used for outbound OCI requests and are not stored in firmware im
 
 Required metadata fields:
 
-- `repository`: complete OCI repository, including host and path.
 - `tag`: OCI tag to assign to the manifest.
 - `version`: semantic version used by resolver discovery and latest-version search.
 - `targets`: one or more target component names. This is the public replacement for `compatibleHardware`.
@@ -135,7 +138,7 @@ Optional metadata fields:
 
 ```bash
 curl -sS -X POST http://localhost:8080/firmwareimages/ \
-  -F 'metadata={"repository":"registry:5000/firmware/ilo","tag":"3.0.1","version":"3.0.1","targets":["iLO 5"],"models":["ProLiant DL325 Gen10"],"softwareIds":["ilo5"],"versionString":"3.0.1 (vendor)","manufacturer":"hpe","deviceType":"nodeBMC","tags":["production"]};type=application/json' \
+  -F 'metadata={"tag":"3.0.1","version":"3.0.1","targets":["iLO 5"],"models":["ProLiant DL325 Gen10"],"softwareIds":["ilo5"],"versionString":"3.0.1 (vendor)","manufacturer":"hpe","deviceType":"nodeBMC","tags":["production"]};type=application/json' \
   -F 'file=@./dummy-firmware.bin;type=application/octet-stream'
 ```
 
@@ -145,8 +148,8 @@ A successful upload returns `201 Created` with a Fabrica `FirmwareImage` resourc
 {
   "apiVersion": "hardware.fabrica.dev/v1",
   "kind": "FirmwareImage",
-  "metadata": {"name": "registry:5000/firmware/ilo:3.0.1", "uid": "sha256:..."},
-  "spec": {"repository": "registry:5000/firmware/ilo", "tag": "3.0.1", "version": "3.0.1", "targets": ["iLO 5"]},
+  "metadata": {"name": "registry:5000/firmware:3.0.1", "uid": "sha256:..."},
+  "spec": {"repository": "registry:5000/firmware", "tag": "3.0.1", "version": "3.0.1", "targets": ["iLO 5"]},
   "status": {"digest": "sha256:...", "sizeBytes": 0}
 }
 ```
@@ -173,19 +176,13 @@ The first layer must contain the firmware payload. Existing discovery requires t
 
 ## List Images
 
-List one repository:
-
-```bash
-curl -sS "http://localhost:8080/firmwareimages/?repository=registry:5000/firmware" | jq
-```
-
-List every firmware image in every repository under the configured registry host:
+List every firmware image in the configured repository:
 
 ```bash
 curl -sS "http://localhost:8080/firmwareimages/" | jq
 ```
 
-The all-repositories form requires `--registry-host` or `FIRMWARE_UPDATER_REGISTRY_HOST`. Non-firmware manifests are skipped.
+All operations use `FIRMWARE_UPDATER_REGISTRY_HOST`. Non-firmware manifests are skipped.
 
 ## Search Images
 
@@ -206,7 +203,7 @@ Search accepts these query parameters and returns an array of Fabrica `FirmwareI
 Multiple search parameters use AND semantics. Use `&` between parameters, not a second `?`:
 
 ```bash
-curl -sS "http://localhost:8080/firmwareimages/search?repository=registry:5000/firmware&version=2.1.0-59&softwareId=sc:*:*:*" | jq
+curl -sS "http://localhost:8080/firmwareimages/search?version=2.1.0-59&softwareId=sc:*:*:*" | jq
 ```
 
 A search must contain at least one supported filter unless `latest=true` is supplied. Unknown query parameters are ignored by the HTTP handler.
@@ -216,17 +213,17 @@ A search must contain at least one supported filter unless `latest=true` is supp
 Set `latest=true` to return only the image with the highest valid semantic `version` after all other filters are applied. It can be used by itself to find the newest valid image in a repository:
 
 ```bash
-curl -sS "http://localhost:8080/firmwareimages/search?repository=registry:5000/firmware&softwareId=sc:*:*:*&latest=true" | jq
+curl -sS "http://localhost:8080/firmwareimages/search?softwareId=sc:*:*:*&latest=true" | jq
 ```
 
 Invalid semantic versions are excluded from latest selection. If multiple images have the same version, the OCI tag provides a deterministic tie-breaker. The response remains a list envelope, with zero or one item.
 
 ## Get One Image
 
-Use the query form because OCI repository names commonly contain `/`:
+Select an image by its tag in the configured repository:
 
 ```bash
-curl -sS "http://localhost:8080/firmwareimages/image?repository=registry:5000/firmware/ilo&tag=3.0.1" | jq
+curl -sS "http://localhost:8080/firmwareimages/image?tag=3.0.1" | jq
 ```
 
 The endpoint returns `404 Not Found` when the tag is absent or does not identify a firmware bundle.
@@ -236,19 +233,19 @@ The endpoint returns `404 Not Found` when the tag is absent or does not identify
 Delete a uniquely tagged image:
 
 ```bash
-curl -i -X DELETE "http://localhost:8080/firmwareimages/?repository=registry:5000/firmware/ilo&tag=3.0.1"
+curl -i -X DELETE "http://localhost:8080/firmwareimages/?tag=3.0.1"
 ```
 
 A successful deletion returns `204 No Content`. OCI deletion occurs by manifest digest. If another tag points to the same digest, the API returns `409 Conflict` and leaves the manifest unchanged:
 
 ```bash
-curl -i -X DELETE "http://localhost:8080/firmwareimages/?repository=registry:5000/firmware/ilo&tag=3.0.1&force=false"
+curl -i -X DELETE "http://localhost:8080/firmwareimages/?tag=3.0.1&force=false"
 ```
 
 To explicitly delete a shared manifest and all tags pointing to it:
 
 ```bash
-curl -i -X DELETE "http://localhost:8080/firmwareimages/?repository=registry:5000/firmware/ilo&tag=3.0.1&force=true"
+curl -i -X DELETE "http://localhost:8080/firmwareimages/?tag=3.0.1&force=true"
 ```
 
 Registry blob garbage collection is managed by the registry and is not triggered by this API.
@@ -277,8 +274,7 @@ Run it from the repository root:
 ```bash
 python tools/upload_images_to_registry.py \
   --images images.json \
-  --payload-dir firmware \
-  --repository registry:5000/firmware
+  --payload-dir firmware
 ```
 
 The importer expects payloads in `--payload-dir` named after the basename of each `s3URL`. If a file is missing, it creates a zero-byte placeholder with that filename and uploads it. It does not download from S3.
@@ -289,11 +285,10 @@ Preview the operation without creating files or making API requests:
 python tools/upload_images_to_registry.py \
   --images images.json \
   --payload-dir firmware \
-  --repository registry:5000/firmware \
   --dry-run
 ```
 
-Use `--continue-on-error` to process every catalog entry after an individual error. The importer rejects incomplete repository values such as `registry:5000`; include a path such as `/firmware`.
+Use `--continue-on-error` to process every catalog entry after an individual error. The importer does not accept a repository argument; uploads use the server configuration.
 
 ## HTTP Statuses
 
@@ -318,13 +313,13 @@ Use a supported filter, or add `latest=true`:
 
 Make sure multiple parameters are separated with `&`.
 
-### `repository must include both registry host and repository path`
+### `repository is configured by FIRMWARE_UPDATER_REGISTRY_HOST`
 
-Use `registry:5000/firmware`, not `registry:5000`.
+Remove `repository` from query parameters and upload metadata. Set `FIRMWARE_UPDATER_REGISTRY_HOST=registry:5000/firmware` on the server.
 
 ### Connection refused on `localhost:5000`
 
-When the updater runs in Docker Compose, use `registry:5000/firmware`. `localhost` resolves inside the updater container and does not refer to the registry service.
+When the updater runs in Docker Compose, set `FIRMWARE_UPDATER_REGISTRY_HOST=registry:5000/firmware`. `localhost` resolves inside the updater container and does not refer to the registry service. API requests omit the repository entirely.
 
 ### TLS or certificate errors
 

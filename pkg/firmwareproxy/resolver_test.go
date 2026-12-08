@@ -39,6 +39,7 @@ func TestResolvePayloadPreservesFirmwareVersions(t *testing.T) {
 		_, _ = w.Write(body)
 	}))
 	defer server.Close()
+	t.Setenv(EnvRegistryHost, strings.TrimPrefix(server.URL, "https://")+"/firmware")
 	result, err := ResolvePayload(context.Background(), strings.TrimPrefix(server.URL, "https://")+"/firmware:test")
 	if err != nil {
 		t.Fatal(err)
@@ -349,9 +350,10 @@ func TestApplyRepoAuthConfigured(t *testing.T) {
 }
 
 func TestNewRepositoryUsesHTTPSByDefault(t *testing.T) {
+	t.Setenv(EnvRegistryHost, "127.0.0.1:5000/firmware/ilo")
 	t.Setenv(envRepositoryInsecureTLS, "false")
 
-	repo, err := NewRepository("127.0.0.1:5000/firmware/ilo")
+	repo, err := NewRepository()
 	if err != nil {
 		t.Fatalf("NewRepository returned error: %v", err)
 	}
@@ -361,9 +363,10 @@ func TestNewRepositoryUsesHTTPSByDefault(t *testing.T) {
 }
 
 func TestNewRepositoryRetainsHTTPSWhenInsecureEnabled(t *testing.T) {
+	t.Setenv(EnvRegistryHost, "registry.example.com/firmware/ilo")
 	t.Setenv(envRepositoryInsecureTLS, "true")
 
-	repo, err := NewRepository("registry.example.com/firmware/ilo")
+	repo, err := NewRepository()
 	if err != nil {
 		t.Fatalf("NewRepository returned error: %v", err)
 	}

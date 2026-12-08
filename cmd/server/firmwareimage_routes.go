@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -18,19 +19,28 @@ type firmwareImageListResponse struct {
 }
 
 // RegisterFirmwareImageRoutes registers OCI-backed firmware image endpoints.
-func RegisterFirmwareImageRoutes(r chi.Router, registryHost string) {
+func RegisterFirmwareImageRoutes(r chi.Router) {
 	r.Route("/firmwareimages", func(r chi.Router) {
-		r.Get("/", listFirmwareImagesHandler(registryHost))
-		r.Get("/search", searchFirmwareImagesHandler(registryHost))
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Has("repository") {
+					writeError(w, http.StatusBadRequest, "repository is configured by FIRMWARE_UPDATER_REGISTRY_HOST and must not be supplied")
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		r.Get("/", listFirmwareImagesHandler())
+		r.Get("/search", searchFirmwareImagesHandler())
 		r.Get("/image", getFirmwareImageHandler)
 		r.Post("/", pushFirmwareImageHandler)
 		r.Delete("/", deleteFirmwareImageHandler)
 	})
 }
 
-func listFirmwareImagesHandler(registryHost string) http.HandlerFunc {
+func listFirmwareImagesHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		images, err := firmwareimages.ListFirmwareImages(r.Context(), registryHost, r.URL.Query().Get("repository"))
+		images, err := firmwareimages.ListFirmwareImages(r.Context())
 		if err != nil {
 			writeFirmwareImageError(w, err)
 			return
@@ -43,7 +53,7 @@ func listFirmwareImagesHandler(registryHost string) http.HandlerFunc {
 	}
 }
 
-func searchFirmwareImagesHandler(registryHost string) http.HandlerFunc {
+func searchFirmwareImagesHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		latest, err := firmwareimages.ParseLatest(query.Get("latest"))
@@ -57,7 +67,7 @@ func searchFirmwareImagesHandler(registryHost string) http.HandlerFunc {
 				filters[key] = value
 			}
 		}
-		images, err := firmwareimages.SearchFirmwareImages(r.Context(), registryHost, query.Get("repository"), filters, latest)
+		images, err := firmwareimages.SearchFirmwareImages(r.Context(), filters, latest)
 		if err != nil {
 			writeFirmwareImageError(w, err)
 			return
@@ -71,7 +81,7 @@ func searchFirmwareImagesHandler(registryHost string) http.HandlerFunc {
 }
 
 func getFirmwareImageHandler(w http.ResponseWriter, r *http.Request) {
-	image, err := firmwareimages.GetFirmwareImage(r.Context(), r.URL.Query().Get("repository"), r.URL.Query().Get("tag"))
+	image, err := firmwareimages.GetFirmwareImage(r.Context(), r.URL.Query().Get("tag"))
 	if err != nil {
 		writeFirmwareImageError(w, err)
 		return
@@ -87,7 +97,13 @@ func pushFirmwareImageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var request firmwareimages.PushRequest
-	if err := json.Unmarshal([]byte(r.FormValue("metadata")), &request); err != nil {
+	if !json.Valid([]byte(r.FormValue("metadata"))) {
+		writeError(w, http.StatusBadRequest, "invalid metadata JSON")
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewBufferString(r.FormValue("metadata")))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid metadata JSON: "+err.Error())
 		return
 	}
@@ -112,7 +128,7 @@ func deleteFirmwareImageHandler(w http.ResponseWriter, r *http.Request) {
 		writeFirmwareImageError(w, err)
 		return
 	}
-	if err := firmwareimages.DeleteFirmwareImage(r.Context(), r.URL.Query().Get("repository"), r.URL.Query().Get("tag"), force); err != nil {
+	if err := firmwareimages.DeleteFirmwareImage(r.Context(), r.URL.Query().Get("tag"), force); err != nil {
 		writeFirmwareImageError(w, err)
 		return
 	}

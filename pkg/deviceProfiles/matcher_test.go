@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/user/firmware-updater/apis/hardware.fabrica.dev/v1"
 )
@@ -135,6 +137,56 @@ func TestMatchDevice_Matches(t *testing.T) {
 	}
 	if got.Spec.ProfileID != "ilo" {
 		t.Fatalf("matched profile = %q, want ilo", got.Spec.ProfileID)
+	}
+}
+
+func TestMatchDeviceProbeFailures(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		status      int
+		timeout     bool
+		wantNoMatch bool
+	}{
+		{name: "missing probe", status: http.StatusNotFound, wantNoMatch: true},
+		{name: "unavailable node", status: http.StatusServiceUnavailable},
+		{name: "unauthorized", status: http.StatusUnauthorized},
+		{name: "timeout", timeout: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if scenario.timeout {
+					<-r.Context().Done()
+					return
+				}
+				w.WriteHeader(scenario.status)
+			}))
+			defer server.Close()
+			previous := httpClient
+			httpClient = server.Client()
+			httpClient.Timeout = 100 * time.Millisecond
+			defer func() { httpClient = previous }()
+			reg := NewRegistry()
+			reg.Upsert(v1.DeviceProfile{Spec: v1.DeviceProfileSpec{
+				ProfileID: "test", Enabled: true,
+				Verification: v1.VerificationSpec{Path: "/probe", Field: "Model"},
+			}})
+			_, err := MatchDevice(context.Background(), strings.TrimPrefix(server.URL, "https://"), "u", "p", reg)
+			if scenario.wantNoMatch {
+				if !errors.Is(err, ErrNoMatch) {
+					t.Fatalf("expected missing probe to be a mismatch, got %v", err)
+				}
+				return
+			}
+			if err == nil || errors.Is(err, ErrNoMatch) || !strings.Contains(err.Error(), "issue communicating with node") {
+				t.Fatalf("expected communication failure, got %v", err)
+			}
+			if scenario.timeout {
+				var networkErr net.Error
+				if !errors.As(err, &networkErr) || !networkErr.Timeout() {
+					t.Fatalf("expected preserved timeout cause, got %v", err)
+				}
+			}
+		})
 	}
 }
 
