@@ -5,8 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	entsql "entgo.io/ent/dialect/sql"
 	_ "github.com/mattn/go-sqlite3"
@@ -16,6 +20,7 @@ import (
 	"github.com/user/firmware-updater/internal/storage"
 	"github.com/user/firmware-updater/internal/storage/ent"
 	"github.com/user/firmware-updater/internal/storage/ent/migrate"
+	"github.com/user/firmware-updater/pkg/deviceProfiles"
 )
 
 func TestSummarizeCampaignJobsCountsChildJobs(t *testing.T) {
@@ -108,22 +113,6 @@ func TestCollectHardwareHintsIncludesTargetAddressTokens(t *testing.T) {
 		if !found {
 			t.Fatalf("expected hardware hints %v to include %q", hints, expected)
 		}
-	}
-}
-
-func TestBuildUniversalDiscoveryRepositories(t *testing.T) {
-	repositories := buildUniversalDiscoveryRepositories("127.0.0.1:5000/firmware", "Cabinet Controller")
-	if len(repositories) != 3 {
-		t.Fatalf("expected 3 repository candidates, got %d: %v", len(repositories), repositories)
-	}
-	if repositories[0] != "127.0.0.1:5000/firmware/cabinet-controller" {
-		t.Fatalf("unexpected first repository candidate: %s", repositories[0])
-	}
-	if repositories[1] != "127.0.0.1:5000/firmware/cabinetcontroller" {
-		t.Fatalf("unexpected compact repository candidate: %s", repositories[1])
-	}
-	if repositories[2] != "127.0.0.1:5000/firmware" {
-		t.Fatalf("unexpected base repository fallback: %s", repositories[2])
 	}
 }
 
@@ -222,7 +211,8 @@ func TestDesiredCampaignJobs_SkipsActiveTargetsBeforeEvaluation(t *testing.T) {
 			UID:  "campaign-a-uid",
 		},
 		Spec: v1.FirmwareUpdateCampaignSpec{
-			OCIReference: strPtr("registry.example.com/fw/image:v1"),
+			Component: "BMC",
+			Discovery: &v1.DiscoverySpec{HardwareModel: "model", Version: "latest"},
 			Targets: []v1.FirmwareCampaignTarget{
 				{TargetAddress: "10.0.0.10", SecretID: "secret-a"},
 				{TargetAddress: "10.0.0.11", SecretID: "secret-b"},
@@ -230,17 +220,303 @@ func TestDesiredCampaignJobs_SkipsActiveTargetsBeforeEvaluation(t *testing.T) {
 		},
 	}
 
-	activeTargets := map[string]bool{"10.0.0.10": true}
-	desired, err := reconciler.desiredCampaignJobs(context.Background(), campaign, activeTargets)
+	jobsByKey := map[string]*v1.FirmwareUpdateJob{
+		"10.0.0.10": {Spec: v1.FirmwareUpdateJobSpec{TargetAddress: "10.0.0.10"}},
+	}
+	desired, err := reconciler.desiredCampaignJobs(context.Background(), campaign, jobsByKey)
 	if err != nil {
 		t.Fatalf("desiredCampaignJobs failed: %v", err)
 	}
-
 	if len(desired) != 1 {
 		t.Fatalf("expected one desired child job for inactive target, got %d", len(desired))
 	}
 	if desired[0].job.Spec.TargetAddress != "10.0.0.11" {
 		t.Fatalf("expected desired child job for inactive target 10.0.0.11, got %q", desired[0].job.Spec.TargetAddress)
+	}
+}
+
+func TestCollectCampaignErrorsDeduplicatesAcrossReconciles(t *testing.T) {
+	campaign := &v1.FirmwareUpdateCampaign{
+		Status: v1.FirmwareUpdateCampaignStatus{
+			Errors: []string{"previous error"},
+			ChildJobs: []v1.CampaignChildJob{
+				{ErrorDetail: "credential error"},
+				{ErrorDetail: "credential error"},
+				{ErrorDetail: "previous error"},
+				{},
+				{ErrorDetail: "another error"},
+			},
+		},
+	}
+	collectCampaignErrors(campaign)
+	collectCampaignErrors(campaign)
+	if want := []string{"previous error", "credential error", "another error"}; !slices.Equal(campaign.Status.Errors, want) {
+		t.Fatalf("expected unique errors %v, got %v", want, campaign.Status.Errors)
+	}
+
+	raw, err := json.Marshal(campaign.Status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status v1.FirmwareUpdateCampaignStatus
+	if err := json.Unmarshal(raw, &status); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(status.Errors, campaign.Status.Errors) || !strings.Contains(string(raw), `"errors":["previous error","credential error","another error"]`) {
+		t.Fatalf("expected errors to serialize as an array of strings, got %s", raw)
+	}
+}
+
+func TestReconcileCampaignContinuesAfterCredentialErrors(t *testing.T) {
+	ensureTestSecretStore(t)
+	ctx := context.Background()
+	client, cleanup := setupReconcilerTestStorageClient(t)
+	defer cleanup()
+	reconciler := NewDefaultFirmwareUpdateCampaignReconciler(client, nil)
+	campaign := &v1.FirmwareUpdateCampaign{
+		APIVersion: "hardware.fabrica.dev/v1",
+		Kind:       "FirmwareUpdateCampaign",
+		Metadata:   fabrica.Metadata{Name: "credential-errors", UID: t.Name()},
+		Spec: v1.FirmwareUpdateCampaignSpec{
+			ServerProxyAddress: "127.0.0.1",
+			Targets: []v1.FirmwareCampaignTarget{
+				{TargetAddress: "10.0.0.1", SecretID: "missing-secret"},
+				{TargetAddress: "10.0.0.2", SecretID: "blank-secret"},
+				{TargetAddress: "10.0.0.3", SecretID: "test-secret"},
+			},
+		},
+	}
+
+	t.Cleanup(func() { forgetCampaignDiscoveryPlans(campaign.Metadata.UID) })
+	goodTarget := campaign.Spec.Targets[2]
+	storeCampaignDiscoveryPlan(campaignDiscoveryCacheKey(campaign, goodTarget), []discoveredComponentUpdate{
+		{Identifier: "BMC", TargetURI: "/inventory/BMC", OCIReference: "registry.example.com/firmware/bmc:v2"},
+		{Identifier: "BIOS", TargetURI: "/inventory/BIOS", OCIReference: "registry.example.com/firmware/bios:v2"},
+	})
+	for pass := 0; pass < 3; pass++ {
+		if err := reconciler.reconcileFirmwareUpdateCampaign(ctx, campaign); err != nil {
+			t.Fatalf("pass %d: credential errors should not stop reconciliation: %v", pass, err)
+		}
+		if len(campaign.Status.Errors) != 2 || campaign.Status.Summary.Failed != 2 {
+			t.Fatalf("pass %d: expected two unique credential errors and failed targets, got %+v", pass, campaign.Status)
+		}
+		if campaign.Status.CampaignState != v1.CampaignStateInProgress {
+			t.Fatalf("pass %d: expected healthy target to keep progressing, got %+v", pass, campaign.Status)
+		}
+		jobs, err := reconciler.listCampaignJobs(ctx, campaign.Metadata.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(jobs) != 3 {
+			t.Fatalf("expected two failed targets and one active component, got %d jobs", len(jobs))
+		}
+	}
+	for _, text := range []string{"not present in the secret store", "non-empty username and password"} {
+		if !strings.Contains(strings.Join(campaign.Status.Errors, "\n"), text) {
+			t.Fatalf("expected actionable credential error %q in %v", text, campaign.Status.Errors)
+		}
+	}
+
+	// Round-trip the campaign between passes, as happens after a server restart.
+	encoded, err := json.Marshal(campaign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, campaign); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		jobs, err := reconciler.listCampaignJobs(ctx, campaign.Metadata.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range jobs {
+			if campaignJobIsActive(job) {
+				job.Status.JobState = v1.CampaignStateCompleted
+				if err := client.Update(ctx, job); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := reconciler.reconcileFirmwareUpdateCampaign(ctx, campaign); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if campaign.Status.CampaignState != v1.CampaignStateCompletedWithErrors || campaign.Status.Summary.Completed != 2 || len(campaign.Status.Errors) != 2 {
+		t.Fatalf("expected healthy components to complete without duplicate errors, got %+v", campaign.Status)
+	}
+	if err := reconciler.reconcileFirmwareUpdateCampaign(ctx, campaign); err != nil {
+		t.Fatal(err)
+	}
+	if len(campaign.Status.Errors) != 2 || campaign.Status.Summary.Total != 4 {
+		t.Fatalf("expected settled campaign to retain errors and child jobs, got %+v", campaign.Status)
+	}
+}
+
+func TestReconcileCampaignAllTargetsHaveCredentialErrors(t *testing.T) {
+	ensureTestSecretStore(t)
+	client, cleanup := setupReconcilerTestStorageClient(t)
+	defer cleanup()
+	reconciler := NewDefaultFirmwareUpdateCampaignReconciler(client, nil)
+	campaign := &v1.FirmwareUpdateCampaign{
+		Metadata: fabrica.Metadata{Name: "all-credentials-fail", UID: t.Name()},
+		Spec: v1.FirmwareUpdateCampaignSpec{
+			Discovery: &v1.DiscoverySpec{},
+			Targets: []v1.FirmwareCampaignTarget{
+				{TargetAddress: "10.0.0.1", SecretID: "missing-secret"},
+				{TargetAddress: "10.0.0.2", SecretID: "missing-secret"},
+			},
+		},
+	}
+	for pass := 0; pass < 2; pass++ {
+		if err := reconciler.reconcileFirmwareUpdateCampaign(context.Background(), campaign); err != nil {
+			t.Fatal(err)
+		}
+		if campaign.Status.CampaignState != v1.CampaignStateFailed || campaign.Status.Summary.Failed != 2 || len(campaign.Status.Errors) != 2 {
+			t.Fatalf("expected all failed targets to be accounted for without duplicates, got %+v", campaign.Status)
+		}
+	}
+}
+
+func TestDesiredCampaignJobsPropagatesCancellation(t *testing.T) {
+	ensureTestSecretStore(t)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	campaign := &v1.FirmwareUpdateCampaign{
+		Spec: v1.FirmwareUpdateCampaignSpec{
+			Discovery: &v1.DiscoverySpec{},
+			Targets:   []v1.FirmwareCampaignTarget{{TargetAddress: "10.0.0.1", SecretID: "missing-secret"}},
+		},
+	}
+	reconciler := &FirmwareUpdateCampaignReconciler{}
+	if _, err := reconciler.desiredCampaignJobs(ctx, campaign, nil); err != context.DeadlineExceeded {
+		t.Fatalf("expected cancellation to propagate, got %v", err)
+	}
+}
+
+func TestReconcileCampaignContinuesAfterRedfishDiscoveryErrors(t *testing.T) {
+	ensureTestSecretStore(t)
+	for _, scenario := range []struct {
+		name          string
+		profile       bool
+		probeStatus   int
+		timeoutMember bool
+		wantError     string
+	}{
+		{name: "missing profile", wantError: "no device profile matched"},
+		{name: "profile communication failure", profile: true, probeStatus: http.StatusServiceUnavailable, wantError: "issue communicating with node"},
+		{name: "inventory member timeout", profile: true, timeoutMember: true, wantError: "issue communicating with node"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			const member = "/redfish/v1/UpdateService/FirmwareInventory/BMC"
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/identity":
+					if scenario.probeStatus != 0 {
+						w.WriteHeader(scenario.probeStatus)
+						return
+					}
+					_, _ = w.Write([]byte(`{"Manufacturer":"Test","Model":"TestNode"}`))
+				case "/redfish/v1/UpdateService/FirmwareInventory":
+					_, _ = fmt.Fprintf(w, `{"Members":[{"@odata.id":%q}]}`, member)
+				case member:
+					if scenario.timeoutMember {
+						<-r.Context().Done()
+						return
+					}
+					_, _ = w.Write([]byte(`{"Id":"BMC","Version":"1.0.0"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			previousRegistry := deviceProfiles.Global
+			deviceProfiles.Global = deviceProfiles.NewRegistry()
+			t.Cleanup(func() { deviceProfiles.Global = previousRegistry })
+			if scenario.profile {
+				deviceProfiles.Global.Upsert(v1.DeviceProfile{Spec: v1.DeviceProfileSpec{
+					ProfileID: "test", Enabled: true,
+					Verification:     v1.VerificationSpec{Path: "/identity", Field: "Model"},
+					ManufacturerPath: "/identity", ManufacturerField: "Manufacturer",
+					ModelPath: "/identity", ModelField: "Model",
+				}})
+			}
+			previousTimeout := getRedfishHTTPTimeout()
+			SetRedfishHTTPTimeout(100 * time.Millisecond)
+			t.Cleanup(func() { SetRedfishHTTPTimeout(previousTimeout) })
+			client, cleanup := setupReconcilerTestStorageClient(t)
+			defer cleanup()
+			reconciler := NewDefaultFirmwareUpdateCampaignReconciler(client, nil)
+			badAddress := strings.TrimPrefix(server.URL, "https://")
+			campaign := &v1.FirmwareUpdateCampaign{
+				Metadata: fabrica.Metadata{Name: "discovery-errors", UID: t.Name()},
+				Spec: v1.FirmwareUpdateCampaignSpec{
+					Discovery: &v1.DiscoverySpec{},
+					Targets: []v1.FirmwareCampaignTarget{
+						{TargetAddress: badAddress, SecretID: "test-secret"},
+						{TargetAddress: "healthy-node", SecretID: "test-secret"},
+					},
+				},
+			}
+			t.Cleanup(func() { forgetCampaignDiscoveryPlans(campaign.Metadata.UID) })
+			storeCampaignDiscoveryPlan(campaignDiscoveryCacheKey(campaign, campaign.Spec.Targets[1]), []discoveredComponentUpdate{
+				{Identifier: "BMC", TargetURI: member, AlreadyAtRequestedVersion: true},
+			})
+			for pass := 0; pass < 2; pass++ {
+				if err := reconciler.reconcileFirmwareUpdateCampaign(context.Background(), campaign); err != nil {
+					t.Fatal(err)
+				}
+				if campaign.Status.CampaignState != v1.CampaignStateCompletedWithErrors ||
+					campaign.Status.Summary.Failed != 1 || campaign.Status.Summary.Completed != 1 ||
+					len(campaign.Status.Errors) != 1 {
+					t.Fatalf("expected failed node and completed healthy node, got %+v", campaign.Status)
+				}
+				detail := campaign.Status.Errors[0]
+				if !strings.Contains(detail, scenario.wantError) || !strings.Contains(detail, badAddress) {
+					t.Fatalf("expected actionable node error %q, got %q", scenario.wantError, detail)
+				}
+				if scenario.timeoutMember && strings.Contains(detail, "firmware image not found") {
+					t.Fatalf("timeout must not be reported as missing firmware: %s", detail)
+				}
+				raw, err := json.Marshal(campaign.Status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var status v1.FirmwareUpdateCampaignStatus
+				if err := json.Unmarshal(raw, &status); err != nil {
+					t.Fatal(err)
+				}
+				if len(status.Errors) != 1 || status.Errors[0] != detail || len(status.ChildJobs) != 2 {
+					t.Fatalf("expected errors and both nodes in campaign payload: %s", raw)
+				}
+			}
+		})
+	}
+}
+
+func TestDiscoverInventoryComponentsSkipsOnlyMissingMembers(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/redfish/v1/UpdateService/FirmwareInventory":
+					_, _ = w.Write([]byte(`{"Members":[{"@odata.id":"/missing"},{"@odata.id":"/BMC"}]}`))
+				case "/missing":
+					w.WriteHeader(status)
+				case "/BMC":
+					_, _ = w.Write([]byte(`{"Id":"BMC","Version":"1.0.0"}`))
+				}
+			}))
+			defer server.Close()
+			components, err := discoverInventoryComponents(context.Background(), strings.TrimPrefix(server.URL, "https://"), "u", "p")
+			if status == http.StatusNotFound {
+				if err != nil || len(components) != 1 || components[0].Identifier != "BMC" {
+					t.Fatalf("expected discovery past 404, got %+v, %v", components, err)
+				}
+			} else if err == nil || len(components) != 0 || !strings.Contains(err.Error(), "issue communicating with node") {
+				t.Fatalf("expected communication error, not partial inventory: %+v, %v", components, err)
+			}
+		})
 	}
 }
 
@@ -328,7 +604,6 @@ func TestReconcileDesiredCampaignJobs_SequencesPerTargetAcrossReconciles(t *test
 	client, cleanup := setupReconcilerTestStorageClient(t)
 	defer cleanup()
 
-	resource.RegisterResourcePrefix("FirmwareUpdateJob", "firmwareupdatejob")
 	reconciler := NewDefaultFirmwareUpdateCampaignReconciler(client, nil)
 
 	keyA := "10.0.0.10|/redfish/v1/UpdateService/FirmwareInventory/A"
@@ -421,12 +696,90 @@ func buildTestDesiredCampaignJob(key, targetAddress, name string) desiredCampaig
 	return desiredCampaignJob{key: key, job: job}
 }
 
+func TestDesiredCampaignJobsDefaultsToInventoryDiscovery(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		discovery *v1.DiscoverySpec
+	}{
+		{name: "omitted"},
+		{name: "empty", discovery: &v1.DiscoverySpec{}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			campaign := &v1.FirmwareUpdateCampaign{
+				Metadata: fabrica.Metadata{Name: "automatic", UID: t.Name()},
+				Spec: v1.FirmwareUpdateCampaignSpec{
+					Discovery: scenario.discovery,
+					Targets:   []v1.FirmwareCampaignTarget{{TargetAddress: "node"}},
+				},
+			}
+			target := campaign.Spec.Targets[0]
+			t.Cleanup(func() { forgetCampaignDiscoveryPlans(campaign.Metadata.UID) })
+			storeCampaignDiscoveryPlan(campaignDiscoveryCacheKey(campaign, target), []discoveredComponentUpdate{
+				{Identifier: "BMC", TargetURI: "/inventory/BMC", OCIReference: "registry:5000/firmware:bmc"},
+				{Identifier: "BIOS", TargetURI: "/inventory/BIOS", OCIReference: "registry:5000/firmware:bios"},
+			})
+			reconciler := &FirmwareUpdateCampaignReconciler{}
+			jobs, err := reconciler.desiredCampaignJobs(context.Background(), campaign, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(jobs) != 2 {
+				t.Fatalf("expected inventory-discovered component jobs, got %d", len(jobs))
+			}
+			for i, component := range []string{"BMC", "BIOS"} {
+				job := jobs[i].job
+				if job.Spec.Component != component || len(job.Spec.Targets) != 1 || job.Spec.Targets[0] != "/inventory/"+component || job.Status.ResolvedReference == "" {
+					t.Fatalf("unexpected discovered child: %+v", job)
+				}
+			}
+		})
+	}
+}
+
 func strPtr(value string) *string {
 	return &value
 }
 
+func TestCampaignDiscoveredReferenceSurvivesStorage(t *testing.T) {
+	ctx := context.Background()
+	client, cleanup := setupReconcilerTestStorageClient(t)
+	defer cleanup()
+	campaign := &v1.FirmwareUpdateCampaign{
+		APIVersion: "hardware.fabrica.dev/v1",
+		Metadata:   fabrica.Metadata{Name: "discovered", UID: "campaign-1"},
+	}
+	reference := "registry:5000/firmware:bmc-v2"
+	child := campaignToChildJob(campaign, v1.FirmwareCampaignTarget{TargetAddress: "bmc"}, "bmc", &reference, nil, "BMC", []string{"/inventory/BMC"})
+	child.Metadata.UID = "child-1"
+	if err := child.Validate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Create(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := client.Get(ctx, "FirmwareUpdateJob", child.Metadata.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, ok := stored.(*v1.FirmwareUpdateJob)
+	if !ok || restored.Status.ResolvedReference != reference {
+		t.Fatalf("discovered image selection was lost: %+v", stored)
+	}
+	spec, err := json.Marshal(restored.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(spec), "ociReference") || strings.Contains(string(spec), "repository") {
+		t.Fatalf("internal image selection leaked into API inputs: %s", spec)
+	}
+}
+
 func setupReconcilerTestStorageClient(t *testing.T) (*storage.StorageClient, func()) {
 	t.Helper()
+
+	if !resource.IsResourceKindRegistered("FirmwareUpdateJob") {
+		resource.RegisterResourcePrefix("FirmwareUpdateJob", "firmwareupdatejob")
+	}
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared&_fk=1", t.Name())
 	sqlDB, err := sql.Open("sqlite3", dsn)

@@ -3,6 +3,7 @@ package firmwareimages
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -17,40 +18,37 @@ import (
 	"oras.land/oras-go/v2/registry/remote"
 )
 
-// ListFirmwareImages returns firmware bundle manifests from a repository or registry.
-func ListFirmwareImages(ctx context.Context, registryHost, repository string) ([]FirmwareImageMetadata, error) {
-	if debug.IsEnabled() {
-		defer debug.Trace("firmwareimages.ListFirmwareImages", "registryHost", registryHost, "repository", repository)()
-	}
-
-	repositories, err := repositoriesForList(ctx, registryHost, repository)
+// ListFirmwareImages returns firmware bundles from the configured repository.
+func ListFirmwareImages(ctx context.Context) ([]FirmwareImageMetadata, error) {
+	repository, err := firmwareproxy.ConfiguredRepository()
 	if err != nil {
 		return nil, err
 	}
+	if debug.IsEnabled() {
+		defer debug.Trace("firmwareimages.ListFirmwareImages", "repository", repository)()
+	}
 
 	var images []FirmwareImageMetadata
-	for _, repositoryName := range repositories {
-		repo, err := firmwareproxy.NewRepository(repositoryName)
+	repo, err := firmwareproxy.NewRepository()
+	if err != nil {
+		return nil, fmt.Errorf("create OCI repository client: %w", err)
+	}
+
+	var tags []string
+	if err := repo.Tags(ctx, "", func(batch []string) error {
+		tags = append(tags, batch...)
+		return nil
+	}); err != nil {
+		return nil, mapRegistryError(fmt.Errorf("list tags for %q: %w", repository, err))
+	}
+
+	for _, tag := range tags {
+		image, found, err := getFirmwareImage(ctx, repo, repository, tag)
 		if err != nil {
-			return nil, fmt.Errorf("create OCI repository client: %w", err)
+			return nil, err
 		}
-
-		var tags []string
-		if err := repo.Tags(ctx, "", func(batch []string) error {
-			tags = append(tags, batch...)
-			return nil
-		}); err != nil {
-			return nil, mapRegistryError(fmt.Errorf("list tags for %q: %w", repositoryName, err))
-		}
-
-		for _, tag := range tags {
-			image, found, err := getFirmwareImage(ctx, repo, repositoryName, tag)
-			if err != nil {
-				return nil, err
-			}
-			if found {
-				images = append(images, image)
-			}
+		if found {
+			images = append(images, image)
 		}
 	}
 
@@ -64,15 +62,19 @@ func ListFirmwareImages(ctx context.Context, registryHost, repository string) ([
 }
 
 // GetFirmwareImage returns one firmware bundle selected by repository and tag.
-func GetFirmwareImage(ctx context.Context, repository, tag string) (FirmwareImageMetadata, error) {
+func GetFirmwareImage(ctx context.Context, tag string) (FirmwareImageMetadata, error) {
+	if err := firmwareproxy.ValidateTag(tag); err != nil {
+		return FirmwareImageMetadata{}, err
+	}
+	repository, err := firmwareproxy.ConfiguredRepository()
+	if err != nil {
+		return FirmwareImageMetadata{}, err
+	}
 	if debug.IsEnabled() {
 		defer debug.Trace("firmwareimages.GetFirmwareImage", "repository", repository, "tag", tag)()
 	}
 
-	if strings.TrimSpace(repository) == "" || strings.TrimSpace(tag) == "" {
-		return FirmwareImageMetadata{}, &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "repository and tag are required"}
-	}
-	repo, err := firmwareproxy.NewRepository(repository)
+	repo, err := firmwareproxy.NewRepository()
 	if err != nil {
 		return FirmwareImageMetadata{}, fmt.Errorf("create OCI repository client: %w", err)
 	}
@@ -88,15 +90,15 @@ func GetFirmwareImage(ctx context.Context, repository, tag string) (FirmwareImag
 
 // SearchFirmwareImages returns every image that matches every supplied filter.
 // When latest is true, it returns only the image with the highest semantic version.
-func SearchFirmwareImages(ctx context.Context, registryHost, repository string, filters map[string]string, latest bool) ([]FirmwareImageMetadata, error) {
+func SearchFirmwareImages(ctx context.Context, filters map[string]string, latest bool) ([]FirmwareImageMetadata, error) {
 	if debug.IsEnabled() {
-		defer debug.Trace("firmwareimages.SearchFirmwareImages", "registryHost", registryHost, "repository", repository, "latest", latest)()
+		defer debug.Trace("firmwareimages.SearchFirmwareImages", "latest", latest)()
 	}
 
 	if len(filters) == 0 && !latest {
 		return nil, &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "at least one search filter is required"}
 	}
-	images, err := ListFirmwareImages(ctx, registryHost, repository)
+	images, err := ListFirmwareImages(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -132,12 +134,12 @@ func latestFirmwareImage(images []FirmwareImageMetadata) []FirmwareImageMetadata
 }
 
 // DeleteFirmwareImage deletes a tag-selected firmware manifest. Shared manifests require force.
-func DeleteFirmwareImage(ctx context.Context, repository, tag string, force bool) error {
-	image, err := GetFirmwareImage(ctx, repository, tag)
+func DeleteFirmwareImage(ctx context.Context, tag string, force bool) error {
+	image, err := GetFirmwareImage(ctx, tag)
 	if err != nil {
 		return err
 	}
-	repo, err := firmwareproxy.NewRepository(repository)
+	repo, err := firmwareproxy.NewRepository()
 	if err != nil {
 		return fmt.Errorf("create OCI repository client: %w", err)
 	}
@@ -147,7 +149,7 @@ func DeleteFirmwareImage(ctx context.Context, repository, tag string, force bool
 		tags = append(tags, batch...)
 		return nil
 	}); err != nil {
-		return mapRegistryError(fmt.Errorf("list tags for %q: %w", repository, err))
+		return mapRegistryError(fmt.Errorf("list tags for %q: %w", image.Repository, err))
 	}
 
 	var sharedTags []string
@@ -173,29 +175,6 @@ func DeleteFirmwareImage(ctx context.Context, repository, tag string, force bool
 		return mapRegistryError(fmt.Errorf("delete firmware manifest: %w", err))
 	}
 	return nil
-}
-
-func repositoriesForList(ctx context.Context, registryHost, repository string) ([]string, error) {
-	if repository = strings.TrimSpace(repository); repository != "" {
-		return []string{repository}, nil
-	}
-	if registryHost = strings.TrimSpace(registryHost); registryHost == "" {
-		return nil, &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "registry host is required when repository is not specified"}
-	}
-	registryClient, err := firmwareproxy.NewRegistry(registryHost)
-	if err != nil {
-		return nil, fmt.Errorf("create OCI registry client: %w", err)
-	}
-	var repositories []string
-	if err := registryClient.Repositories(ctx, "", func(batch []string) error {
-		for _, name := range batch {
-			repositories = append(repositories, registryHost+"/"+name)
-		}
-		return nil
-	}); err != nil {
-		return nil, mapRegistryError(fmt.Errorf("list OCI repositories: %w", err))
-	}
-	return repositories, nil
 }
 
 func getFirmwareImage(ctx context.Context, repo *remote.Repository, repository, tag string) (FirmwareImageMetadata, bool, error) {
@@ -292,6 +271,10 @@ func containsSubstring(values []string, query string) bool {
 }
 
 func mapRegistryError(err error) error {
+	var statusError *firmwareproxy.HTTPStatusError
+	if errors.As(err, &statusError) {
+		return err
+	}
 	if isNotFound(err) {
 		return &firmwareproxy.HTTPStatusError{StatusCode: 404, Message: err.Error()}
 	}

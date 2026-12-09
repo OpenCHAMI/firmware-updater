@@ -129,7 +129,7 @@ cmd_up() {
         -e MASTER_KEY="$MASTER_KEY" \
         -e FIRMWARE_UPDATER_PORT=8090 \
         -e FIRMWARE_UPDATER_HOST=0.0.0.0 \
-        -e FIRMWARE_UPDATER_REGISTRY_HOST="${registry_ip}:5000" \
+        -e FIRMWARE_UPDATER_REGISTRY_HOST="${registry_ip}:5000/firmware" \
         -e FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS=true \
         -e FIRMWARE_UPDATER_DEBUG=true \
         -v "${FIRMWARE_VOLUME}:/home/firmware" \

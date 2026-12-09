@@ -317,16 +317,15 @@ var firmwareupdatecampaignCreateCmd = &cobra.Command{
 
 Examples:
   # Create from stdin
-  echo '{"serverProxyAddress": "192.168.1.1", "component": "example-value", "discovery": "{}", "ociReference": "{}", "targets": ["[]"]}' | client firmwareupdatecampaign create
+  echo '{"serverProxyAddress": "192.168.1.1", "discovery": {}, "targets": [{"targetAddress": "192.168.1.2"}]}' | client firmwareupdatecampaign create
 
   # Create with --spec flag
-  client firmwareupdatecampaign create --spec '{"serverProxyAddress": "192.168.1.1", "component": "example-value", "discovery": "{}", "ociReference": "{}", "targets": ["[]"]}'
+  client firmwareupdatecampaign create --spec '{"serverProxyAddress": "192.168.1.1", "discovery": {}, "targets": [{"targetAddress": "192.168.1.2"}]}'
 
 Spec fields:
   serverProxyAddress (string) [required]
   component (string)
   discovery (*v1.DiscoverySpec)
-  ociReference (*string)
   targets ([]v1.FirmwareCampaignTarget) [required]
 `,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -371,16 +370,15 @@ var firmwareupdatecampaignUpdateCmd = &cobra.Command{
 
 Examples:
   # Update from stdin
-  echo '{"serverProxyAddress": "192.168.1.1", "component": "example-value", "discovery": "{}", "ociReference": "{}", "targets": ["[]"]}' | client firmwareupdatecampaign update <uid>
+  echo '{"serverProxyAddress": "192.168.1.1", "discovery": {}, "targets": [{"targetAddress": "192.168.1.2"}]}' | client firmwareupdatecampaign update <uid>
 
   # Update with --spec flag
-  client firmwareupdatecampaign update <uid> --spec '{"serverProxyAddress": "192.168.1.1", "component": "example-value", "discovery": "{}", "ociReference": "{}", "targets": ["[]"]}'
+  client firmwareupdatecampaign update <uid> --spec '{"serverProxyAddress": "192.168.1.1", "discovery": {}, "targets": [{"targetAddress": "192.168.1.2"}]}'
 
 Spec fields:
   serverProxyAddress (string) [required]
   component (string)
   discovery (*v1.DiscoverySpec)
-  ociReference (*string)
   targets ([]v1.FirmwareCampaignTarget) [required]
 `,
 	Args: cobra.ExactArgs(1),
@@ -659,15 +657,14 @@ var firmwareupdatejobCreateCmd = &cobra.Command{
 
 Examples:
   # Create from stdin
-  echo '{"targetAddress": "192.168.1.1", "secretID": "example-value", "ociReference": "{}", "discovery": "{}", "targets": ["["item1","item2"]"], "component": "example-value", "serverProxyAddress": "192.168.1.1"}' | client firmwareupdatejob create
+  echo '{"targetAddress": "192.168.1.2", "discovery": {"hardwareModel": "x9000", "version": "latest"}, "component": "BMC", "serverProxyAddress": "192.168.1.1"}' | client firmwareupdatejob create
 
   # Create with --spec flag
-  client firmwareupdatejob create --spec '{"targetAddress": "192.168.1.1", "secretID": "example-value", "ociReference": "{}", "discovery": "{}", "targets": ["["item1","item2"]"], "component": "example-value", "serverProxyAddress": "192.168.1.1"}'
+  client firmwareupdatejob create --spec '{"targetAddress": "192.168.1.2", "discovery": {"hardwareModel": "x9000", "version": "latest"}, "component": "BMC", "serverProxyAddress": "192.168.1.1"}'
 
 Spec fields:
   targetAddress (string) [required]
   secretID (string) [required]
-  ociReference (*string)
   discovery (*v1.DiscoverySpec)
   targets ([]string) [required]
   component (string)
@@ -715,15 +712,14 @@ var firmwareupdatejobUpdateCmd = &cobra.Command{
 
 Examples:
   # Update from stdin
-  echo '{"targetAddress": "192.168.1.1", "secretID": "example-value", "ociReference": "{}", "discovery": "{}", "targets": ["["item1","item2"]"], "component": "example-value", "serverProxyAddress": "192.168.1.1"}' | client firmwareupdatejob update <uid>
+  echo '{"targetAddress": "192.168.1.2", "discovery": {"hardwareModel": "x9000", "version": "latest"}, "component": "BMC", "serverProxyAddress": "192.168.1.1"}' | client firmwareupdatejob update <uid>
 
   # Update with --spec flag
-  client firmwareupdatejob update <uid> --spec '{"targetAddress": "192.168.1.1", "secretID": "example-value", "ociReference": "{}", "discovery": "{}", "targets": ["["item1","item2"]"], "component": "example-value", "serverProxyAddress": "192.168.1.1"}'
+  client firmwareupdatejob update <uid> --spec '{"targetAddress": "192.168.1.2", "discovery": {"hardwareModel": "x9000", "version": "latest"}, "component": "BMC", "serverProxyAddress": "192.168.1.1"}'
 
 Spec fields:
   targetAddress (string) [required]
   secretID (string) [required]
-  ociReference (*string)
   discovery (*v1.DiscoverySpec)
   targets ([]string) [required]
   component (string)

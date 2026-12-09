@@ -15,7 +15,6 @@ import (
 
 // DiscoverySpec defines OCI artifact discovery parameters.
 type DiscoverySpec struct {
-	Repository    string `json:"repository" yaml:"repository"`
 	HardwareModel string `json:"hardwareModel" yaml:"hardwareModel"`
 	Version       string `json:"version" yaml:"version"`
 }
@@ -38,7 +37,6 @@ type FirmwareUpdateJobSpec struct {
 	TargetAddress      string           `json:"targetAddress" validate:"required"`
 	SecretID           string           `json:"secretID,omitempty"`
 	Credentials        *CredentialsSpec `json:"credentials,omitempty" validate:"omitempty"`
-	OCIReference       *string          `json:"ociReference,omitempty"`
 	Discovery          *DiscoverySpec   `json:"discovery,omitempty"`
 	Targets            []string         `json:"targets,omitempty" validate:"max=1,dive,required"`
 	Component          string           `json:"component,omitempty"`
@@ -48,17 +46,18 @@ type FirmwareUpdateJobSpec struct {
 
 // FirmwareUpdateJobStatus defines the observed state of FirmwareUpdateJob
 type FirmwareUpdateJobStatus struct {
-	JobState        string     `json:"jobState,omitempty"`
-	TaskID          string     `json:"taskID,omitempty"`
-	ErrorDetail     string     `json:"errorDetail,omitempty"`
-	Message         string     `json:"message,omitempty"`
-	CurrentVersion  string     `json:"currentVersion,omitempty"`
-	UpdateVersion   string     `json:"updateVersion,omitempty"`
-	ResolvedVersion string     `json:"-"`
-	ResolvedDigest  string     `json:"resolvedDigest,omitempty"`
-	PayloadFilename string     `json:"payloadFilename,omitempty"`
-	DeviceProfileID string     `json:"deviceProfileID,omitempty"`
-	Timeout         *time.Time `json:"timeout,omitempty"`
+	JobState          string     `json:"jobState,omitempty"`
+	TaskID            string     `json:"taskID,omitempty"`
+	ErrorDetail       string     `json:"errorDetail,omitempty"`
+	Message           string     `json:"message,omitempty"`
+	CurrentVersion    string     `json:"currentVersion,omitempty"`
+	UpdateVersion     string     `json:"updateVersion,omitempty"`
+	ResolvedVersion   string     `json:"-"`
+	ResolvedDigest    string     `json:"resolvedDigest,omitempty"`
+	ResolvedReference string     `json:"resolvedReference,omitempty"`
+	PayloadFilename   string     `json:"payloadFilename,omitempty"`
+	DeviceProfileID   string     `json:"deviceProfileID,omitempty"`
+	Timeout           *time.Time `json:"timeout,omitempty"`
 	// ResolvedSecretID and CredentialSource record which secret was selected and
 	// which resolution rule selected it. Neither contains credential material.
 	ResolvedSecretID string `json:"resolvedSecretID,omitempty"`
@@ -67,17 +66,9 @@ type FirmwareUpdateJobStatus struct {
 
 // Validate implements custom validation logic for FirmwareUpdateJob
 func (r *FirmwareUpdateJob) Validate(ctx context.Context) error {
-	hasOCIReference := r.Spec.OCIReference != nil && strings.TrimSpace(*r.Spec.OCIReference) != ""
 	hasDiscovery := r.Spec.Discovery != nil
 
-	if r.Spec.OCIReference != nil && strings.TrimSpace(*r.Spec.OCIReference) == "" {
-		return fmt.Errorf("spec.ociReference must not be empty when provided")
-	}
-
 	if hasDiscovery {
-		if strings.TrimSpace(r.Spec.Discovery.Repository) == "" {
-			return fmt.Errorf("spec.discovery.repository must be provided")
-		}
 		if strings.TrimSpace(r.Spec.Discovery.HardwareModel) == "" {
 			return fmt.Errorf("spec.discovery.hardwareModel must be provided")
 		}
@@ -86,8 +77,8 @@ func (r *FirmwareUpdateJob) Validate(ctx context.Context) error {
 		}
 	}
 
-	if hasOCIReference == hasDiscovery {
-		return fmt.Errorf("exactly one of spec.ociReference or spec.discovery must be provided")
+	if !hasDiscovery && r.Status.ResolvedReference == "" {
+		return fmt.Errorf("spec.discovery must be provided")
 	}
 
 	if err := r.Spec.Credentials.Validate("spec.credentials"); err != nil {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	v1 "github.com/user/firmware-updater/apis/hardware.fabrica.dev/v1"
 	"github.com/user/firmware-updater/pkg/debug"
+	"github.com/user/firmware-updater/pkg/redfish"
 )
 
 // ErrNoMatch is returned by MatchDevice when no enabled profile matches.
@@ -33,24 +35,43 @@ var httpClient = &http.Client{
 }
 
 // MatchDevice probes the target BMC and returns the first enabled profile whose
-// Verification rule matches. It returns ErrNoMatch if none match.
+// Verification rule matches. Missing probe paths (404) are skipped, but
+// communication failures are returned rather than treated as a profile mismatch.
 func MatchDevice(ctx context.Context, targetAddress, username, password string, reg *Registry) (v1.DeviceProfile, error) {
 	if debug.IsEnabled() {
 		defer debug.Trace("deviceProfiles.MatchDevice", "targetAddress", targetAddress)()
 	}
 
+	var probeErrors []error
 	for _, p := range reg.List() {
 		if !p.Spec.Enabled {
 			continue
 		}
 		matched, err := verifyProfile(ctx, targetAddress, username, password, p)
 		if err != nil {
-			// Probe failed for this profile; try the next one.
+			if ctx.Err() != nil {
+				return v1.DeviceProfile{}, ctx.Err()
+			}
+			var networkErr net.Error
+			if errors.As(err, &networkErr) {
+				return v1.DeviceProfile{}, err
+			}
+			var statusErr *redfish.Error
+			if errors.As(err, &statusErr) {
+				if statusErr.StatusCode == http.StatusNotFound {
+					continue
+				}
+				return v1.DeviceProfile{}, fmt.Errorf("issue communicating with node %q: %w", targetAddress, err)
+			}
+			probeErrors = append(probeErrors, fmt.Errorf("verify device profile %q: %w", p.Spec.ProfileID, err))
 			continue
 		}
 		if matched {
 			return p, nil
 		}
+	}
+	if len(probeErrors) > 0 {
+		return v1.DeviceProfile{}, errors.Join(probeErrors...)
 	}
 	return v1.DeviceProfile{}, ErrNoMatch
 }
@@ -106,17 +127,17 @@ func readRedfieldField(ctx context.Context, targetAddress, username, password, p
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("issue communicating with node %q reading %s: %w", targetAddress, path, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d reading %s", resp.StatusCode, path)
+		return "", &redfish.Error{StatusCode: resp.StatusCode, Message: fmt.Sprintf("reading %s", path)}
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("issue communicating with node %q reading %s: %w", targetAddress, path, err)
 	}
 
 	var data map[string]interface{}

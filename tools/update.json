@@ -5,13 +5,10 @@
   "spec": {
     "dryrun": true,
     "serverProxyAddress": "",
-    "discovery": {
-      "repository": ""
-    },
+    "discovery": {},
     "targets": [
       {
-        "targetAddress": "",
-        "secretID": "default-bmc"
+        "targetAddress": ""
       }
     ]
   }

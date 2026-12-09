@@ -43,7 +43,6 @@ type FirmwareUpdateCampaignSpec struct {
 	ServerProxyAddress string                   `json:"serverProxyAddress" validate:"required"`
 	Component          string                   `json:"component,omitempty"`
 	Discovery          *DiscoverySpec           `json:"discovery,omitempty"`
-	OCIReference       *string                  `json:"ociReference,omitempty"`
 	Credentials        *CredentialsSpec         `json:"credentials,omitempty" validate:"omitempty"`
 	DryRun             bool                     `json:"dryrun,omitempty"`
 	Targets            []FirmwareCampaignTarget `json:"targets" validate:"required,dive"`
@@ -62,6 +61,7 @@ type FirmwareCampaignTarget struct {
 // FirmwareUpdateCampaignStatus tracks aggregate and per-target state.
 type FirmwareUpdateCampaignStatus struct {
 	CampaignState string             `json:"campaignState,omitempty"`
+	Errors        []string           `json:"errors,omitempty"`
 	Summary       CampaignSummary    `json:"summary,omitempty"`
 	ChildJobs     []CampaignChildJob `json:"childJobs,omitempty"`
 }
@@ -80,48 +80,25 @@ type CampaignChildJob struct {
 	Target         string `json:"target"`
 	JobUID         string `json:"jobUID"`
 	JobState       string `json:"jobState"`
-	ErrorDetail    string `json:"errorDetail"`
-	Message        string `json:"message"`
+	ErrorDetail    string `json:"errorDetail,omitempty"`
+	Message        string `json:"message,omitempty"`
 	CurrentVersion string `json:"currentVersion"`
-	UpdateVersion  string `json:"updateVersion"`
+	UpdateVersion  string `json:"updateVersion,omitempty"`
 }
 
 // Validate implements custom validation logic for FirmwareUpdateCampaign.
 func (r *FirmwareUpdateCampaign) Validate(ctx context.Context) error {
 	_ = ctx
 
-	hasOCIReference := r.Spec.OCIReference != nil && strings.TrimSpace(*r.Spec.OCIReference) != ""
-	hasDiscovery := r.Spec.Discovery != nil
 	hasComponent := strings.TrimSpace(r.Spec.Component) != ""
 
-	if r.Spec.OCIReference != nil && strings.TrimSpace(*r.Spec.OCIReference) == "" {
-		return fmt.Errorf("spec.ociReference must not be empty when provided")
-	}
-
-	if hasDiscovery {
-		if strings.TrimSpace(r.Spec.Discovery.Repository) == "" {
-			return fmt.Errorf("spec.discovery.repository must be provided")
+	if hasComponent {
+		if r.Spec.Discovery == nil || strings.TrimSpace(r.Spec.Discovery.HardwareModel) == "" {
+			return fmt.Errorf("spec.discovery.hardwareModel must be provided when spec.component is set")
 		}
-		if hasComponent {
-			if strings.TrimSpace(r.Spec.Discovery.HardwareModel) == "" {
-				return fmt.Errorf("spec.discovery.hardwareModel must be provided when spec.component is set")
-			}
-			if strings.TrimSpace(r.Spec.Discovery.Version) == "" {
-				return fmt.Errorf("spec.discovery.version must be provided when spec.component is set")
-			}
+		if strings.TrimSpace(r.Spec.Discovery.Version) == "" {
+			return fmt.Errorf("spec.discovery.version must be provided when spec.component is set")
 		}
-	}
-
-	if hasOCIReference && hasDiscovery {
-		return fmt.Errorf("spec.ociReference and spec.discovery are mutually exclusive")
-	}
-
-	if !hasOCIReference && !hasDiscovery {
-		return fmt.Errorf("one of spec.ociReference or spec.discovery must be provided")
-	}
-
-	if hasOCIReference && !hasComponent {
-		return fmt.Errorf("spec.component must be provided when spec.ociReference is used")
 	}
 
 	if len(r.Spec.Targets) == 0 {

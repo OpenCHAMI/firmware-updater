@@ -17,11 +17,10 @@ func TestFirmwareUpdateJobValidateSingleEndpoint(t *testing.T) {
 		{name: "multiple endpoints", targets: []string{"/firmware/BMC", "/firmware/BIOS"}, wantError: "exactly one firmware endpoint"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			reference := "registry.example.com/firmware:1.2.0"
 			job := &FirmwareUpdateJob{Spec: FirmwareUpdateJobSpec{
-				OCIReference: &reference,
-				Component:    "BMC",
-				Targets:      scenario.targets,
+				Discovery: &DiscoverySpec{HardwareModel: "model", Version: "latest"},
+				Component: "BMC",
+				Targets:   scenario.targets,
 			}}
 			err := job.Validate(context.Background())
 			if scenario.wantError == "" {
@@ -42,9 +41,7 @@ func TestFirmwareUpdateJobValidateDiscoveryStillRequiresFields(t *testing.T) {
 			SecretID:           "bmc-secret",
 			ServerProxyAddress: "127.0.0.1",
 			Component:          "BMC",
-			Discovery: &DiscoverySpec{
-				Repository: "127.0.0.1:5000/firmware/cabinet",
-			},
+			Discovery:          &DiscoverySpec{},
 		},
 	}
 

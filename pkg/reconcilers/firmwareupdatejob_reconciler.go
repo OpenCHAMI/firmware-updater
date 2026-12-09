@@ -105,8 +105,8 @@ func (r *FirmwareUpdateJobReconciler) reconcileFirmwareUpdateJob(ctx context.Con
 		err             error
 	)
 
-	if res.Spec.OCIReference != nil {
-		resolved, resolveErr := resolvePayloadWithBackoff(ctx, *res.Spec.OCIReference)
+	if res.Status.ResolvedReference != "" {
+		resolved, resolveErr := resolvePayloadWithBackoff(ctx, res.Status.ResolvedReference)
 		err = resolveErr
 		if resolveErr == nil {
 			payloadDigest = resolved.Digest
@@ -120,7 +120,6 @@ func (r *FirmwareUpdateJobReconciler) reconcileFirmwareUpdateJob(ctx context.Con
 	} else if res.Spec.Discovery != nil {
 		resolved, resolveErr := resolvePayloadFromDiscoveryWithBackoff(
 			ctx,
-			res.Spec.Discovery.Repository,
 			res.Spec.Discovery.HardwareModel,
 			res.Spec.Discovery.Version,
 		)
@@ -135,7 +134,7 @@ func (r *FirmwareUpdateJobReconciler) reconcileFirmwareUpdateJob(ctx context.Con
 			resolvedRef = resolved.OCIReference
 		}
 	} else {
-		err = &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "missing both spec.ociReference and spec.discovery"}
+		err = &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "spec.discovery is required"}
 	}
 
 	if err != nil {
@@ -161,6 +160,7 @@ func (r *FirmwareUpdateJobReconciler) reconcileFirmwareUpdateJob(ctx context.Con
 	}
 
 	res.Status.ResolvedDigest = payloadDigest
+	res.Status.ResolvedReference = resolvedRef
 	res.Status.ResolvedVersion = resolvedVersion
 	if resolvedVersion != "" {
 		res.Status.UpdateVersion = resolvedVersion
@@ -461,12 +461,12 @@ func resolvePayloadWithBackoff(ctx context.Context, ociReference string) (firmwa
 	return firmwareproxy.DiscoveryResult{}, lastErr
 }
 
-func resolvePayloadFromDiscoveryWithBackoff(ctx context.Context, repository, hardwareModel, versionTarget string) (firmwareproxy.DiscoveryResult, error) {
+func resolvePayloadFromDiscoveryWithBackoff(ctx context.Context, hardwareModel, versionTarget string) (firmwareproxy.DiscoveryResult, error) {
 	var lastErr error
 	backoff := time.Second
 
 	for attempt := 1; attempt <= 4; attempt++ {
-		resolved, err := firmwareproxy.ResolvePayloadFromDiscovery(ctx, repository, hardwareModel, versionTarget)
+		resolved, err := firmwareproxy.ResolvePayloadFromDiscovery(ctx, hardwareModel, versionTarget)
 		if err == nil {
 			return resolved, nil
 		}

@@ -109,8 +109,12 @@ func InitAuth(username, password string) {
 }
 
 // NewRepository creates an authenticated OCI repository client.
-func NewRepository(reference string) (*remote.Repository, error) {
-	repo, err := remote.NewRepository(strings.TrimSpace(reference))
+func NewRepository() (*remote.Repository, error) {
+	qualified, err := ConfiguredRepository()
+	if err != nil {
+		return nil, err
+	}
+	repo, err := remote.NewRepository(qualified)
 	if err != nil {
 		return nil, err
 	}
@@ -121,33 +125,24 @@ func NewRepository(reference string) (*remote.Repository, error) {
 	return repo, nil
 }
 
-// NewRegistry creates an authenticated OCI registry client.
-func NewRegistry(host string) (*remote.Registry, error) {
-	registryClient, err := remote.NewRegistry(strings.TrimSpace(host))
-	if err != nil {
-		return nil, err
-	}
-	registryClient.PlainHTTP = false
-
-	probeRepo, err := NewRepository(strings.TrimSpace(host) + "/firmware-updater-auth-probe")
-	if err != nil {
-		return nil, err
-	}
-	registryClient.Client = probeRepo.Client
-	return registryClient, nil
-}
-
 func ResolvePayload(ctx context.Context, ociReference string) (DiscoveryResult, error) {
 	if debug.IsEnabled() {
 		defer debug.Trace("firmwareproxy.ResolvePayload", "ociReference", ociReference)()
 	}
 
+	repository, err := ConfiguredRepository()
+	if err != nil {
+		return DiscoveryResult{}, err
+	}
 	parsed, err := registry.ParseReference(ociReference)
 	if err != nil {
 		return DiscoveryResult{}, fmt.Errorf("parse OCI reference: %w", err)
 	}
+	if parsed.Registry+"/"+parsed.Repository != repository {
+		return DiscoveryResult{}, &HTTPStatusError{StatusCode: 400, Message: "resolved image must belong to the configured repository"}
+	}
 
-	repo, err := NewRepository(parsed.Registry + "/" + parsed.Repository)
+	repo, err := NewRepository()
 	if err != nil {
 		return DiscoveryResult{}, fmt.Errorf("create ORAS repository client: %w", err)
 	}
@@ -175,7 +170,7 @@ func ResolvePayload(ctx context.Context, ociReference string) (DiscoveryResult, 
 	payloadLayer := manifest.Layers[0]
 	payloadDigest := payloadLayer.Digest.String()
 	payloadFilename := strings.TrimSpace(payloadLayer.Annotations[annotationImageTitle])
-	payloadIndex.Store(payloadDigest, payloadLocation{Repository: parsed.Registry + "/" + parsed.Repository})
+	payloadIndex.Store(payloadDigest, payloadLocation{Repository: repository})
 
 	return DiscoveryResult{
 		Digest: payloadDigest, OCIReference: ociReference, PayloadFilename: payloadFilename,
@@ -184,12 +179,16 @@ func ResolvePayload(ctx context.Context, ociReference string) (DiscoveryResult, 
 	}, nil
 }
 
-func ResolvePayloadFromDiscovery(ctx context.Context, repository, hardwareModel, versionTarget string) (DiscoveryResult, error) {
+func ResolvePayloadFromDiscovery(ctx context.Context, hardwareModel, versionTarget string) (DiscoveryResult, error) {
+	repository, err := ConfiguredRepository()
+	if err != nil {
+		return DiscoveryResult{}, err
+	}
 	if debug.IsEnabled() {
 		defer debug.Trace("firmwareproxy.ResolvePayloadFromDiscovery", "repository", repository, "hardwareModel", hardwareModel, "versionTarget", versionTarget)()
 	}
 
-	repo, err := NewRepository(repository)
+	repo, err := NewRepository()
 	if err != nil {
 		return DiscoveryResult{}, fmt.Errorf("create ORAS repository client: %w", err)
 	}
@@ -241,12 +240,16 @@ func ResolvePayloadFromDiscovery(ctx context.Context, repository, hardwareModel,
 	}, nil
 }
 
-func ResolvePayloadFromInventory(ctx context.Context, repository string, targets []string, model, softwareID, installedVersion string) (DiscoveryResult, bool, error) {
+func ResolvePayloadFromInventory(ctx context.Context, targets []string, model, softwareID, installedVersion string) (DiscoveryResult, bool, error) {
+	repository, err := ConfiguredRepository()
+	if err != nil {
+		return DiscoveryResult{}, false, err
+	}
 	if debug.IsEnabled() {
 		defer debug.Trace("firmwareproxy.ResolvePayloadFromInventory", "repository", repository, "targets", targets, "model", model, "softwareID", softwareID, "installedVersion", installedVersion)()
 	}
 
-	repo, err := NewRepository(repository)
+	repo, err := NewRepository()
 	if err != nil {
 		return DiscoveryResult{}, false, fmt.Errorf("create ORAS repository client: %w", err)
 	}
@@ -489,8 +492,15 @@ func StreamPayloadLayer(ctx context.Context, digestStr string) (io.ReadCloser, i
 	if !ok {
 		return nil, 0, fmt.Errorf("invalid payload index entry for digest %q", digestStr)
 	}
+	repository, err := ConfiguredRepository()
+	if err != nil {
+		return nil, 0, err
+	}
+	if loc.Repository != repository {
+		return nil, 0, &HTTPStatusError{StatusCode: 404, Message: "payload is not in the configured repository"}
+	}
 
-	repo, err := NewRepository(loc.Repository)
+	repo, err := NewRepository()
 	if err != nil {
 		return nil, 0, fmt.Errorf("create ORAS repository client: %w", err)
 	}

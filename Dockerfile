@@ -13,6 +13,7 @@ WORKDIR /home/firmware
 COPY firmware-updater /usr/local/bin/firmware-updater
 COPY secret-cli /usr/local/bin/secret-cli
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --chown=firmware:firmware .version /home/firmware/.version
 COPY --chown=firmware:firmware device-profiles/ /home/firmware/device-profiles/
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \

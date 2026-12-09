@@ -74,7 +74,6 @@ type Config struct {
 	// Registry authentication (optional)
 	QuayUsername string `mapstructure:"quay_username"`
 	QuayPassword string `mapstructure:"quay_password"`
-	RegistryHost string `mapstructure:"registry_host"`
 
 	// Secret store configuration
 	SecretsFile string `mapstructure:"secrets-file"`
@@ -106,7 +105,6 @@ func DefaultConfig() *Config {
 
 		QuayUsername: "",
 		QuayPassword: "",
-		RegistryHost: "",
 		SecretsFile:  "secrets.json",
 
 		DefaultSecretID: "",
@@ -159,7 +157,6 @@ func init() {
 	serveCmd.Flags().String("secrets-file", "secrets.json", "Path to encrypted secrets store JSON file")
 	serveCmd.Flags().String("default-secret-id", "", "Secret ID used when a job or campaign target resolves no other BMC credential")
 	serveCmd.Flags().String("device-profiles-dir", "./device-profiles", "Directory to scan for device profile .yaml/.yml files")
-	serveCmd.Flags().String("registry-host", "", "OCI registry host used when listing all firmware image repositories")
 
 	// Bind flags to viper
 	viper.BindPFlags(serveCmd.Flags())
@@ -200,7 +197,6 @@ func initConfig() {
 	viper.BindEnv("debug", "FIRMWARE_UPDATER_DEBUG")
 	viper.BindEnv("quay_username")
 	viper.BindEnv("quay_password")
-	viper.BindEnv("registry_host")
 	viper.BindEnv("secrets-file")
 	viper.BindEnv("default-secret-id")
 	viper.BindEnv("redfish_http_timeout")
@@ -378,7 +374,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	registerFirmwareProxyRoute(r)
 	RegisterDeviceProfileRoutes(r)
 	RegisterCampaignJobAliasRoutes(r) // short-name aliases: /campaigns, /jobs
-	RegisterFirmwareImageRoutes(r, config.RegistryHost)
+	RegisterFirmwareImageRoutes(r)
 	r.Get("/health", healthHandler)
 
 	// Create HTTP server

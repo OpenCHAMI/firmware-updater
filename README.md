@@ -28,6 +28,7 @@ go run ./cmd/secret-cli \
 
 ```bash
 export FIRMWARE_UPDATER_REDFISH_HTTP_TIMEOUT=20
+export FIRMWARE_UPDATER_REGISTRY_HOST=127.0.0.1:5000/firmware
 
 go run ./cmd/server serve \
   --port 8090 \
@@ -44,6 +45,7 @@ podman run --replace \
   -v "$(pwd)/secrets.json:/secrets.json:rw" \
   -e MASTER_KEY="${MASTER_KEY}" \
   -e FIRMWARE_UPDATER_REDFISH_HTTP_TIMEOUT=20 \
+  -e FIRMWARE_UPDATER_REGISTRY_HOST=127.0.0.1:5000/firmware \
   ghcr.io/openchami/firmware-updater:v0.6.2 \
   serve --port 8090 --secrets-file /secrets.json --database-url="file:hpc.db?cache=shared&_fk=1"
 ```
@@ -69,21 +71,21 @@ curl -sS -X POST http://127.0.0.1:8090/deviceprofiles/reload | jq
 ### 4) Push firmware artifacts with required ORAS metadata
 
 ```bash
-oras push 127.0.0.1:5000/firmware/bmc:99.99.99 \
+oras push 127.0.0.1:5000/firmware:bmc-99.99.99 \
   --plain-http \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "dev.fabrica.hardware.compatible=x9000" \
   --annotation "org.opencontainers.image.version=99.99.99" \
   dummy_firmware:application/vnd.openchami.firmware.payload.v1
 
-oras push 127.0.0.1:5000/firmware/fpga0:99.99.99 \
+oras push 127.0.0.1:5000/firmware:fpga0-99.99.99 \
   --plain-http \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "dev.fabrica.hardware.compatible=FPGA0" \
   --annotation "org.opencontainers.image.version=99.99.99" \
   dummy_firmware:application/vnd.openchami.firmware.payload.v1
 
-oras push 127.0.0.1:5000/firmware/17:3.0.0 \
+oras push 127.0.0.1:5000/firmware:video-3.0.0 \
   --plain-http \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "org.opencontainers.image.version=3.0.0" \
@@ -113,9 +115,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatecampaigns \
           "secretID": "x9000-bmc"
         }
       ],
-      "discovery": {
-        "repository": "127.0.0.1:5000/firmware"
-      }
+      "discovery": {}
     }
   }'
 ```
@@ -166,35 +166,30 @@ The API is available under `/firmwareimages`. Responses use the Fabrica resource
 
 ```text
 POST   /firmwareimages/                                      Upload a multipart firmware image
-GET    /firmwareimages/?repository=...                       List images
+GET    /firmwareimages/                                      List images
 GET    /firmwareimages/search?softwareId=...&latest=true      Search and select the newest match
-GET    /firmwareimages/image?repository=...&tag=...           Read one image
-DELETE /firmwareimages/?repository=...&tag=...                Delete an image
+GET    /firmwareimages/image?tag=...                          Read one image
+DELETE /firmwareimages/?tag=...                              Delete an image
 ```
 
-For Docker Compose, use `registry:5000/firmware` from inside the updater network and `localhost:5000/firmware` from the host. OCI connections use HTTPS; set `FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS=true` only for a self-signed certificate.
+Set `FIRMWARE_UPDATER_REGISTRY_HOST` to the complete repository (`registry:5000/firmware` in Docker Compose, or `localhost:5000/firmware` when the updater runs on the host). All image operations and job/campaign discovery use exactly that repository. Do not supply `repository` or `ociReference` in API inputs; these fields are rejected. OCI connections use HTTPS; set `FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS=true` only for a self-signed certificate.
 
 ## What `FirmwareUpdateCampaign` Supports
 
-`FirmwareUpdateCampaign` supports three modes:
+`FirmwareUpdateCampaign` supports two discovery modes:
 
-1. Explicit mode:
-- Set `spec.ociReference` and `spec.component`.
+1. Component discovery mode:
+- Set `spec.discovery.hardwareModel`, `spec.discovery.version`, and `spec.component`.
 
-2. Component discovery mode:
-- Set `spec.discovery.repository`, `spec.discovery.hardwareModel`, `spec.discovery.version`, and `spec.component`.
-
-3. Universal cabinet discovery mode:
-- Set only `spec.discovery.repository` (omit `spec.component` and `spec.ociReference`).
+2. Universal cabinet discovery mode:
+- Omit `spec.discovery` and `spec.component` (or supply `"discovery": {}`).
 - Controller discovers firmware inventory members for each target and evaluates each component independently.
 
 Validation rules enforced by API type validation:
 - `spec.serverProxyAddress` is required.
 - `spec.targets[]` is required; each entry must include `targetAddress`. `secretID` is optional (see [How Credentials Work](#4-how-credentials-work)).
 - `spec.credentials` is optional; each binding must have a non-empty `secretID` and at least one valid node pattern.
-- `spec.ociReference` and `spec.discovery` are mutually exclusive.
-- At least one of `spec.ociReference` or `spec.discovery` must be present.
-- If campaign uses `spec.ociReference`, `spec.component` must be set.
+- `spec.discovery` is optional and defaults to automatic inventory discovery when `spec.component` is omitted. `spec.ociReference` and `spec.discovery.repository` are no longer accepted.
 - If campaign uses `spec.discovery` with `spec.component`, then `spec.discovery.hardwareModel` and `spec.discovery.version` are required.
 - `spec.dryrun` is optional and defaults to `false` when omitted.
 
@@ -218,21 +213,21 @@ Recommended payload layer media type used in examples:
 ### Validated ORAS pushes from latest run
 
 ```bash
-oras push 127.0.0.1:5000/firmware/bmc:99.99.99 \
+oras push 127.0.0.1:5000/firmware:bmc-99.99.99 \
   --plain-http \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "dev.fabrica.hardware.compatible=x9000" \
   --annotation "org.opencontainers.image.version=99.99.99" \
   dummy_firmware:application/vnd.openchami.firmware.payload.v1
 
-oras push 127.0.0.1:5000/firmware/fpga0:99.99.99 \
+oras push 127.0.0.1:5000/firmware:fpga0-99.99.99 \
   --plain-http \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "dev.fabrica.hardware.compatible=FPGA0" \
   --annotation "org.opencontainers.image.version=99.99.99" \
   dummy_firmware:application/vnd.openchami.firmware.payload.v1
 
-oras push 127.0.0.1:5000/firmware/17:3.0.0 \
+oras push 127.0.0.1:5000/firmware:video-3.0.0 \
   --plain-http \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "org.opencontainers.image.version=3.0.0" \
@@ -246,32 +241,14 @@ oras push 127.0.0.1:5000/firmware/17:3.0.0 \
 - The compatibility annotation can be comma/semicolon/newline separated.
 - Universal discovery compares annotation tokens against many hardware hints extracted from Redfish member details (`Id`, `Name`, `Description`, `Model`, `SKU`, `PartNumber`, `SoftwareId`, `@odata.id`, related items, and target address).
 
-## 2. How To Identify Required OCI Paths
+## 2. Configuring the OCI Repository
 
-### Component discovery mode
-
-You explicitly provide `spec.discovery.repository` (for example `registry/firmware/bmc`) and `spec.component`.
-
-### Universal cabinet discovery mode
-
-Given base repository `X` from `spec.discovery.repository`, for each discovered inventory component identifier the controller tries repositories in this order:
-
-1. `X/<slug>`
-2. `X/<compact-slug>` (same slug with hyphens removed, if different)
-3. `X` (base fallback)
-
-Slug generation:
-- Source identifier is component `Id`, else `Name`, else `@odata.id`.
-- Lowercase.
-- Replace non `[a-zA-Z0-9-]` chars with `-`.
-- Trim leading/trailing `-`.
-
-Examples:
-- `BMC` -> `bmc`
-- `FPGA0` -> `fpga0`
-- `Cabinet Controller` -> `cabinet-controller`, then `cabinetcontroller`, then base repo
-
-If a candidate repository returns 404, that candidate is skipped and the reconciler continues searching remaining candidates for that component.
+Set `FIRMWARE_UPDATER_REGISTRY_HOST=registry:5000/firmware` on the server.
+Both discovery modes inspect manifests only in that repository; the controller
+does not search component subrepositories or enumerate the registry catalog.
+Store all component images there under distinct tags and use their compatibility,
+model, and software-ID annotations for selection. A missing compatible image is
+reported as a component failure.
 
 ## 3. How To Identify Required Redfish Target Paths
 
@@ -367,7 +344,7 @@ case-insensitive and glob patterns use `*`, `?`, and `[...]`.
       { "targetAddress": "x9000c3s7b2" },
       { "targetAddress": "one-off-node", "secretID": "special-bmc" }
     ],
-    "discovery": { "repository": "127.0.0.1:5000/firmware" }
+    "discovery": {}
   }
 }
 ```
@@ -406,6 +383,7 @@ go run ./cmd/secret-cli \
 Start server:
 
 ```bash
+export FIRMWARE_UPDATER_REGISTRY_HOST=127.0.0.1:5000/firmware
 go run ./cmd/server serve \
   --port 8090 \
   --database-url="file:hpc_test.db?cache=shared&_fk=1" \
@@ -420,6 +398,7 @@ podman run --replace \
   --name firmware-updater \
   -v "$(pwd)/secrets.json:/secrets.json:rw" \
   -e MASTER_KEY="${MASTER_KEY}" \
+  -e FIRMWARE_UPDATER_REGISTRY_HOST=127.0.0.1:5000/firmware \
   ghcr.io/openchami/firmware-updater:v0.6.2 \
   serve --port 8090 --secrets-file /secrets.json --database-url="file:hpc.db?cache=shared&_fk=1"
 ```
@@ -548,7 +527,7 @@ Redfish HTTP timeout configuration:
 ## 6. How To Update A Full Cabinet (Universal Campaign)
 
 Use a single campaign with:
-- `spec.discovery.repository` set to a base repository.
+- Omit `spec.discovery` (or set it to `{}`); the repository comes from `FIRMWARE_UPDATER_REGISTRY_HOST`.
 - Multiple entries in `spec.targets`.
 - No `spec.component` and no `spec.ociReference`.
 
@@ -574,9 +553,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatecampaigns \
            "secretID": "x9000-bmc"
          }
        ],
-       "discovery": {
-         "repository": "127.0.0.1:5000/firmware"
-       }
+       "discovery": {}
      }
    }'
 ```
@@ -623,9 +600,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatecampaigns \
           "secretID": "x9000-bmc"
         }
       ],
-      "discovery": {
-        "repository": "127.0.0.1:5000/firmware"
-      }
+      "discovery": {}
     }
   }'
 ```
@@ -643,7 +618,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatejobs \
       "targetAddress": "x9000c3s7b1",
       "secretID": "x9000-bmc",
       "serverProxyAddress": "10.254.1.20",
-      "ociReference": "127.0.0.1:5000/firmware/bmc:99.99.99",
+      "discovery": {"hardwareModel": "x9000", "version": "99.99.99"},
       "component": "BMC",
       "dryrun": true
     }
@@ -708,6 +683,10 @@ Job states:
 
 ## 9. Troubleshooting Quick Reference
 
+- Error: entrypoint cannot execute `bash` / `No such file or directory`
+  - Cause: `docker-entrypoint.sh` has Windows CRLF line endings, so Linux interprets the shebang's command as `bash\r`.
+  - Fix: save `docker-entrypoint.sh` with LF line endings, rebuild the container image, and redeploy using the rebuilt image. Restarting the old image alone will not fix it. The repository's `.gitattributes` enforces LF for shell scripts on checkout.
+
 - Error: `spec.discovery.hardwareModel must be provided when spec.component is set`
   - Cause: campaign used component discovery mode without full discovery fields.
   - Fix: include `hardwareModel` and `version`, or switch to universal mode.
@@ -726,7 +705,7 @@ Job states:
 
 - No child jobs for a component in universal mode
   - Cause: no compatible manifest, no semver-valid version annotation, or repository path mismatch.
-  - Fix: verify repo naming/slugs and annotations.
+  - Fix: verify `FIRMWARE_UPDATER_REGISTRY_HOST` contains the complete repository and check image annotations.
 
 ## 10. Minimal End-To-End Checklist
 

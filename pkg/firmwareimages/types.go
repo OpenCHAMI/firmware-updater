@@ -39,7 +39,6 @@ type FirmwareImageMetadata struct {
 
 // PushRequest is the metadata supplied with a firmware image upload.
 type PushRequest struct {
-	Repository    string   `json:"repository"`
 	Tag           string   `json:"tag"`
 	Version       string   `json:"version"`
 	Targets       []string `json:"targets"`

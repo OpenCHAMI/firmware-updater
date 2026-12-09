@@ -9,7 +9,6 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/user/firmware-updater/pkg/firmwareproxy"
 	"oras.land/oras-go/v2"
-	"oras.land/oras-go/v2/registry"
 )
 
 // PushFirmwareImage stores a firmware bundle at the supplied OCI repository and tag.
@@ -23,7 +22,7 @@ func PushFirmwareImage(ctx context.Context, request PushRequest, payload io.Read
 		return FirmwareImageMetadata{}, fmt.Errorf("read firmware payload: %w", err)
 	}
 
-	repo, err := firmwareproxy.NewRepository(request.Repository)
+	repo, err := firmwareproxy.NewRepository()
 	if err != nil {
 		return FirmwareImageMetadata{}, mapRegistryError(fmt.Errorf("create OCI repository client: %w", err))
 	}
@@ -46,7 +45,7 @@ func PushFirmwareImage(ctx context.Context, request PushRequest, payload io.Read
 	}
 
 	return FirmwareImageMetadata{
-		Repository:    request.Repository,
+		Repository:    repo.Reference.Registry + "/" + repo.Reference.Repository,
 		Tag:           request.Tag,
 		Digest:        manifest.Digest.String(),
 		Version:       request.Version,
@@ -63,17 +62,10 @@ func PushFirmwareImage(ctx context.Context, request PushRequest, payload io.Read
 }
 
 func validatePushRequest(request PushRequest, filename string) error {
-	if strings.TrimSpace(request.Repository) == "" || strings.TrimSpace(request.Tag) == "" || strings.TrimSpace(request.Version) == "" || strings.TrimSpace(filename) == "" || len(normalizedValues(request.Targets)) == 0 {
-		return &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "repository, tag, version, targets, and file are required"}
+	if strings.TrimSpace(request.Tag) == "" || strings.TrimSpace(request.Version) == "" || strings.TrimSpace(filename) == "" || len(normalizedValues(request.Targets)) == 0 {
+		return &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "tag, version, targets, and file are required"}
 	}
-	parsed, err := registry.ParseReference(strings.TrimSpace(request.Repository) + ":" + strings.TrimSpace(request.Tag))
-	if err != nil {
-		return &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: fmt.Sprintf("invalid OCI repository or tag: %v", err)}
-	}
-	if parsed.Reference == "" {
-		return &firmwareproxy.HTTPStatusError{StatusCode: 400, Message: "OCI tag is required"}
-	}
-	return nil
+	return firmwareproxy.ValidateTag(request.Tag)
 }
 
 func manifestAnnotations(request PushRequest) map[string]string {

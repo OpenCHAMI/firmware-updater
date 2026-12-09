@@ -41,6 +41,7 @@ The service is distributed as a Docker container. Deploy it by pulling the lates
 docker run -d \
   -p 8090:8090 \
   --name firmware-updater \
+  -e FIRMWARE_UPDATER_REGISTRY_HOST=quay.io/my-org/firmware \
   ghcr.io/openchami/firmware-updater:latest
 
 ```
@@ -53,6 +54,7 @@ The Redfish HTTP client timeout defaults to `20s`. Configure it with an environm
 
 ```bash
 export FIRMWARE_UPDATER_REDFISH_HTTP_TIMEOUT=25
+export FIRMWARE_UPDATER_REGISTRY_HOST=quay.io/my-org/firmware
 ```
 
 Then start the server as usual:
@@ -68,7 +70,7 @@ Use higher values (for example `20-30s`) for slower BMCs or large inventory/acti
 
 ## 3. Staging Firmware in the OCI Registry
 
-The service supports two operating methods: **Discovery Mode** and **Explicit Mode**.
+The service discovers firmware from the repository configured in `FIRMWARE_UPDATER_REGISTRY_HOST`.
 
 ### Discovery Mode
 
@@ -90,16 +92,14 @@ Semantic version comparison behavior:
 Push command example:
 
 ```bash
-oras push quay.io/my-org/firmware/cray-bmc:1.10.2 \
+oras push quay.io/my-org/firmware:cray-bmc-1.10.2 \
   --artifact-type application/vnd.openchami.firmware.bundle.v1+json \
   --annotation "dev.fabrica.hardware.compatible=x9000" \
   --annotation "org.opencontainers.image.version=1.10.2" \
   NC-1.10.2-22-s.tar.gz:application/vnd.openchami.firmware.payload.v1
 ```
 
-### Explicit Mode
-
-If firmware binaries are uploaded to the OCI registry using standard tools (like Docker) and lack the exact openchami annotations or artifact types, they can still be utilized. Explicit Mode allows you to bypass the resolution engine by providing the exact OCI repository path and tag (or SHA digest) in your update command.
+Explicit OCI references are no longer accepted by jobs or campaigns. All images must carry the firmware artifact type and discovery annotations, including images uploaded with external OCI tools.
 
 ## 4. Firmware Image Storage and Search API
 
@@ -107,7 +107,7 @@ The service provides a registry-backed API for managing firmware images. It does
 
 ### Configure the registry
 
-The server uses `--registry-host` or `FIRMWARE_UPDATER_REGISTRY_HOST` when listing every repository. A repository supplied directly to an upload, list, search, get, or delete request must include both the registry host and repository path, for example `registry:5000/firmware`.
+Set `FIRMWARE_UPDATER_REGISTRY_HOST` to the complete repository, for example `registry:5000/firmware` or `quay.io/my-org/firmware`. All image operations and job/campaign discovery use this repository exclusively. API callers do not supply a repository or OCI reference; `repository` and `ociReference` inputs are rejected. The `--registry-host` option is no longer supported.
 
 OCI communication uses HTTPS by default. Set `FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS=true` only when the registry uses a self-signed certificate; this accepts the certificate without changing the connection to HTTP. In Docker Compose, use `registry:5000` from the updater container. From the host, the published registry is `localhost:5000`.
 
@@ -117,23 +117,23 @@ Upload `multipart/form-data` with a JSON `metadata` part and a `file` part:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8090/firmwareimages/ \
-  -F 'metadata={"repository":"127.0.0.1:5000/firmware/ilo","tag":"3.0.1","version":"3.0.1","targets":["iLO 5"],"models":["ProLiant DL325 Gen10"],"softwareIds":["ilo5"],"versionString":"3.0.1 (vendor)","manufacturer":"hpe","deviceType":"nodeBMC","tags":["production"]};type=application/json' \
+  -F 'metadata={"tag":"3.0.1","version":"3.0.1","targets":["iLO 5"],"models":["ProLiant DL325 Gen10"],"softwareIds":["ilo5"],"versionString":"3.0.1 (vendor)","manufacturer":"hpe","deviceType":"nodeBMC","tags":["production"]};type=application/json' \
   -F 'file=@./dummy-firmware.bin;type=application/octet-stream'
 ```
 
-`repository`, `tag`, `version`, `targets`, and the file are required. The upload creates an OCI firmware bundle manifest and stores the filename on the payload layer. The public metadata fields are `targets`, `models`, `softwareIds`, and `versionString`; the legacy OCI compatibility annotation remains internal so existing discovery continues to work.
+`tag`, `version`, `targets`, and the file are required. Do not include a repository. The upload creates an OCI firmware bundle manifest and stores the filename on the payload layer. The public metadata fields are `targets`, `models`, `softwareIds`, and `versionString`; the legacy OCI compatibility annotation remains internal so existing discovery continues to work.
 
 ### List and search images
 
 ```bash
-curl -sS 'http://127.0.0.1:8090/firmwareimages/?repository=127.0.0.1:5000/firmware' | jq
-curl -sS 'http://localhost:8090/firmwareimages/search?repository=127.0.0.1:5000/firmware&softwareId=ilo5&target=iLO%205' | jq
+curl -sS 'http://127.0.0.1:8090/firmwareimages/' | jq
+curl -sS 'http://localhost:8090/firmwareimages/search?softwareId=ilo5&target=iLO%205' | jq
 ```
 
 Search filters use AND semantics. Supported filters are `manufacturer`, `deviceType`, `model`, `target`, `softwareId`, `version`, `versionString`, `tag`, and `filename`. Use `latest=true` to return only the highest valid semantic `version` after applying the other filters:
 
 ```bash
-curl -sS 'http://localhost:8090/firmwareimages/search?repository=127.0.0.1:5000/firmware&softwareId=ilo5&latest=true' | jq
+curl -sS 'http://localhost:8090/firmwareimages/search?softwareId=ilo5&latest=true' | jq
 ```
 
 Use `&` between query parameters, not a second `?`. For example, `?version=2.1.0-59&softwareId=sc:*:*:*` applies both filters.
@@ -145,8 +145,7 @@ The repository includes `tools/upload_images_to_registry.py` for importing `imag
 ```bash
 python tools/upload_images_to_registry.py \
   --images images.json \
-  --payload-dir firmware \
-  --repository registry:5000/firmware
+  --payload-dir firmware
 ```
 
 If a payload is absent, the importer creates a zero-byte placeholder with the `s3URL` filename and uploads it. Use `--dry-run` to review the catalog without creating files or calling the API. Use `--continue-on-error` to process all entries after an error.
@@ -154,7 +153,7 @@ If a payload is absent, the importer creates a zero-byte placeholder with the `s
 ### Delete an image
 
 ```bash
-curl -i -X DELETE 'http://127.0.0.1:8090/firmwareimages/?repository=127.0.0.1:5000/firmware/ilo&tag=3.0.1'
+curl -i -X DELETE 'http://127.0.0.1:8090/firmwareimages/?tag=3.0.1'
 ```
 
 Deletion returns `204 No Content` for a unique manifest. If multiple tags point to the same digest, it returns `409 Conflict` unless `force=true` is explicitly supplied. Registry garbage collection is not triggered by the service.
@@ -241,7 +240,7 @@ the secret can be added later.
 
 ### Example 1: Discovery Mode Update (Auto-Targeting BMC)
 
-This payload instructs the service to query `quay.io/my-org/firmware/cray-bmc`, find the highest semantic version matching the `x9000` hardware model, and apply it. The service will automatically scan the hardware at `10.10.10.50` to find the URI for the "BMC" component.
+With `FIRMWARE_UPDATER_REGISTRY_HOST=quay.io/my-org/firmware`, this payload instructs the service to discover the highest semantic version matching the `x9000` hardware model in that repository and apply it. The service will automatically scan the hardware at `10.10.10.50` to find the URI for the "BMC" component.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8090/firmwareupdatejobs/ \
@@ -256,7 +255,6 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatejobs/ \
       "serverProxyAddress": "10.254.1.20",
       "component": "BMC",
       "discovery": {
-        "repository": "quay.io/my-org/firmware/cray-bmc",
         "hardwareModel": "x9000",
         "version": "latest"
       }
@@ -265,9 +263,9 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatejobs/ \
 
 ```
 
-### Example 2: Explicit Mode Update (Auto-Targeting BIOS)
+### Example 2: Discover a Specific Version (Auto-Targeting BIOS)
 
-This payload forces the service to pull a specific OCI reference (`v2.1`) directly, bypassing OCI annotation checks. It instructs the service to automatically discover the routing URI for the "BIOS" component.
+This payload discovers semantic version `2.1.0` in the configured repository using the firmware compatibility annotations, then automatically discovers the routing URI for the "BIOS" component.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8090/firmwareupdatejobs/ \
@@ -280,7 +278,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatejobs/ \
       "targetAddress": "10.10.10.50",
       "secretID": "x9000-bmc",
       "serverProxyAddress": "10.254.1.20",
-      "ociReference": "quay.io/my-org/firmware/node-bios:v2.1",
+      "discovery": {"hardwareModel": "x9000", "version": "2.1.0"},
       "component": "BIOS"
     }
   }'
@@ -314,11 +312,12 @@ If the version remains unchanged, is missing, or cannot be read before that dead
 
 `FirmwareUpdateCampaign` is the bulk orchestration resource for cabinet-wide updates. It captures the shared payload settings once and fans the update out to each target listed in `spec.targets`.
 
-Campaigns support three submission patterns:
+Campaigns support two submission patterns:
 
-1. Explicit payload mode: `spec.ociReference` plus `spec.component`.
-2. Component discovery mode: `spec.discovery` plus `spec.component`.
-3. Universal cabinet discovery mode: `spec.discovery.repository` only, with both `spec.component` and `spec.ociReference` omitted.
+1. Component discovery mode: `spec.discovery` (hardware model and version) plus `spec.component`.
+2. Universal cabinet discovery mode (default): omit `spec.discovery` and `spec.component`. An explicit `spec.discovery: {}` also works.
+
+Both use only the repository in `FIRMWARE_UPDATER_REGISTRY_HOST`. Explicit OCI input and per-request repository selection are no longer supported.
 
 ### Example Campaign Submission
 
@@ -334,7 +333,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatecampaigns/ \
     "spec": {
       "serverProxyAddress": "10.254.1.20",
       "component": "BMC",
-      "ociReference": "quay.io/my-org/firmware/cray-bmc:1.10.2",
+      "discovery": {"hardwareModel": "x9000", "version": "1.10.2"},
       "targets": [
         {
           "targetAddress": "10.10.10.50",
@@ -364,9 +363,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatecampaigns/ \
     },
     "spec": {
       "serverProxyAddress": "10.254.1.20",
-      "discovery": {
-        "repository": "quay.io/my-org/firmware"
-      },
+      "discovery": {},
       "targets": [
         {
           "targetAddress": "10.10.10.50",
@@ -377,7 +374,7 @@ curl -sS -X POST http://127.0.0.1:8090/firmwareupdatecampaigns/ \
   }'
 ```
 
-In this mode the campaign reads Redfish firmware inventory, derives component-specific repository paths from the configured base path, compares installed versus OCI semantic versions, and only creates child jobs for components with a newer compatible payload.
+In this mode the campaign reads Redfish firmware inventory and matches each component against manifests in the one configured repository. It does not derive component subrepository paths. Images are selected using target/model/software-ID annotations; components already at the requested vendor version are recorded as completed without dispatch.
 
 ### Example Campaign Status Check
 
@@ -388,6 +385,8 @@ curl -sS http://127.0.0.1:8090/firmwareupdatecampaigns/campaign-1a2b3c4d
 The `status.summary` object contains the total number of child jobs and how many are `completed`, `failed`, or still `pending`. In universal mode this can be larger than the number of input targets because one BMC can expand into multiple component-specific jobs. The `status.childJobs` array shows the linked job UID, target address, and current state for each child job.
 
 The campaign-wide `status.errors` field is an array of error strings, omitted when empty. Each exact error message is recorded only once and retained across reconciliations. Credential and other target discovery errors do not stop the campaign: the affected target is recorded as a failed child job, while the remaining targets continue. A target that fails discovery is not retried within that campaign. Child job failures also contribute to `status.errors`. Failed targets count toward `status.summary.failed`, so a campaign with successful and failed jobs finishes as `CompletedWithErrors` (or `Failed` if every job fails).
+
+Missing credentials or a missing device profile fail only the affected node. During Redfish discovery, a `404` for a profile probe or inventory member allows discovery to continue looking for a match. A timeout or other communication failure is instead reported as an issue communicating with the node; it is not treated as a missing profile, component, or firmware image. The unserviceable node is skipped and other nodes continue.
 
 Campaign state transitions are:
 
