@@ -182,7 +182,7 @@ List every firmware image in the configured repository:
 curl -sS "http://localhost:8080/firmwareimages/" | jq
 ```
 
-All operations use `FIRMWARE_UPDATER_REGISTRY_HOST`. Non-firmware manifests are skipped.
+All operations use `FIRMWARE_UPDATER_REGISTRY_HOST`. Non-firmware manifests are skipped. List and search return `[]` when the repository has no firmware images, including when it has not yet been created in the registry.
 
 ## Search Images
 
@@ -324,3 +324,14 @@ When the updater runs in Docker Compose, set `FIRMWARE_UPDATER_REGISTRY_HOST=reg
 ### TLS or certificate errors
 
 Use a certificate trusted by the updater in normal operation. For the Compose self-signed test certificate, set `FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS=true`. This keeps HTTPS while bypassing certificate verification.
+
+### Container networking issue
+
+WARN[0000] Error validating CNI config file /etc/cni/net.d/firmware-net.conflist: [failed to find plugin "bridge" in path [/usr/lib/cni] failed to find plugin "portmap" in path [/usr/lib/cni] failed to find plugin "firewall" in path [/usr/lib/cni] failed to find plugin "tuning" in path [/usr/lib/cni]]
+Error: unable to find network with name or ID firmware-net: network not found
+
+Check /etc/containers/containers.conf, edit or create file:
+
+[network]
+cni_plugin_dirs = ["/usr/libexec/cni", "/opt/cni/bin", "/usr/lib/cni"]
+

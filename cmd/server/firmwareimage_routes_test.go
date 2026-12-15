@@ -189,6 +189,71 @@ func TestFirmwareImageAPIReportsMissingRegistryConfiguration(t *testing.T) {
 	}
 }
 
+func TestFirmwareImageAPIListsEmptyRepository(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		wantStatus int
+	}{
+		{"missing repository", http.StatusNotFound, `{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known to registry"}]}`, http.StatusOK},
+		{"empty repository", http.StatusOK, `{"name":"firmware","tags":null}`, http.StatusOK},
+		{"other not found", http.StatusNotFound, `{"errors":[{"code":"UNSUPPORTED","message":"not supported"}]}`, http.StatusNotFound},
+		{"multiple errors", http.StatusNotFound, `{"errors":[{"code":"NAME_UNKNOWN"},{"code":"DENIED"}]}`, http.StatusNotFound},
+		{"unauthorized", http.StatusForbidden, `{"errors":[{"code":"DENIED","message":"access denied"}]}`, http.StatusBadRequest},
+		{"registry failure", http.StatusInternalServerError, `{"errors":[{"code":"UNKNOWN","message":"registry error"}]}`, http.StatusServiceUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v2/firmware/tags/list" {
+					t.Errorf("unexpected registry request: %s %s", r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer registry.Close()
+			t.Setenv(firmwareproxy.EnvRegistryHost, strings.TrimPrefix(registry.URL, "https://")+"/firmware")
+			t.Setenv("FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS", "true")
+			router := chi.NewRouter()
+			RegisterFirmwareImageRoutes(router)
+			for _, path := range []string{"/firmwareimages/", "/firmwareimages/search?latest=true", "/firmwareimages/search?model=example"} {
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+				if response.Code != tt.wantStatus {
+					t.Errorf("%s: got %d %s, want %d", path, response.Code, response.Body, tt.wantStatus)
+				} else if tt.wantStatus == http.StatusOK && strings.TrimSpace(response.Body.String()) != "[]" {
+					t.Errorf("%s: got %s, want []", path, response.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestFirmwareImageAPIReportsLaterPageFailure(t *testing.T) {
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.RawQuery == "" {
+			w.Header().Set("Link", `</v2/firmware/tags/list?last=next>; rel="next"`)
+			_, _ = io.WriteString(w, `{"name":"firmware","tags":[]}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"errors":[{"code":"NAME_UNKNOWN","message":"repository disappeared"}]}`)
+	}))
+	defer registry.Close()
+	t.Setenv(firmwareproxy.EnvRegistryHost, strings.TrimPrefix(registry.URL, "https://")+"/firmware")
+	t.Setenv("FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS", "true")
+	router := chi.NewRouter()
+	RegisterFirmwareImageRoutes(router)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/firmwareimages/", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("got %d %s, want 404", response.Code, response.Body)
+	}
+}
+
 func TestFirmwareImageAPIRejectsRegistryHosts(t *testing.T) {
 	t.Setenv(firmwareproxy.EnvRegistryHost, "configured:5000/firmware")
 	router := chi.NewRouter()
