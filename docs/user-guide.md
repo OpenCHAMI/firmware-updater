@@ -46,6 +46,41 @@ docker run -d \
 
 ```
 
+### Podman launcher and release selection
+
+From the repository root, with `certs/registry.crt`, `certs/registry.key`,
+`secrets.json`, and `MASTER_KEY` configured, start the bundled registry and
+updater with:
+
+```bash
+tools/firmwareUpdaterInstall.sh up
+```
+
+The launcher defaults to `ghcr.io/openchami/firmware-updater:latest` and always
+pulls the updater image before starting its replacement container. If the pull
+fails, startup fails rather than silently using a cached image. A GitHub release
+archive and the container's `latest` tag are separate artifacts; downloading an
+archive does not select the container version.
+
+To select a specific release:
+
+```bash
+FIRMWARE_IMAGE=ghcr.io/openchami/firmware-updater:v0.7.1 tools/firmwareUpdaterInstall.sh up
+```
+
+Inspect the running container's image name and ID, and its image version label:
+
+```bash
+podman inspect --format '{{.ImageName}} {{.Image}}' firmware-updater
+podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}}' \
+  "$(podman inspect --format '{{.Image}}' firmware-updater)"
+```
+
+Run inspection commands as the same user (and with the same `sudo` usage) as
+the launcher: rootless and rootful Podman have separate container/image stores.
+No volume deletion is needed to refresh the updater image; avoid `down --volumes`
+unless you intend to delete the persisted updater and registry data.
+
 **Network Routing Requirement:** The service exposes an HTTP proxy on port `8090` by default. When an update job runs, the service instructs the physical hardware controller to download the firmware directly from this proxy. Therefore, the host running this Docker container must have an IP address (referred to as the `serverProxyAddress`) that is directly routable from the hardware management VLAN. If the hardware cannot reach this IP over port 8090, the update will time out.
 
 ### Redfish Timeout Tuning

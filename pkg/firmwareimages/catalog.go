@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/mod/semver"
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
 // ListFirmwareImages returns firmware bundles from the configured repository.
@@ -35,10 +37,17 @@ func ListFirmwareImages(ctx context.Context) ([]FirmwareImageMetadata, error) {
 	}
 
 	var tags []string
+	receivedPage := false
 	if err := repo.Tags(ctx, "", func(batch []string) error {
+		receivedPage = true
 		tags = append(tags, batch...)
 		return nil
 	}); err != nil {
+		var response *errcode.ErrorResponse
+		if !receivedPage && errors.As(err, &response) && response.StatusCode == http.StatusNotFound &&
+			len(response.Errors) == 1 && response.Errors[0].Code == errcode.ErrorCodeNameUnknown {
+			return []FirmwareImageMetadata{}, nil
+		}
 		return nil, mapRegistryError(fmt.Errorf("list tags for %q: %w", repository, err))
 	}
 

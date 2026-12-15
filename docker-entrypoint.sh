@@ -6,7 +6,7 @@ set -euo pipefail
 # the firmware-updater server. The store and the server share the same
 # MASTER_KEY so credentials can be decrypted at runtime.
 
-SECRETS_FILE="${FIRMWARE_UPDATER_SECRETS_FILE:-/home/firmware/secrets.json}"
+SECRETS_FILE="${FIRMWARE_UPDATER_SECRETS_FILE:-/home/firmware/data/secrets.json}"
 SECRET_ID="${SECRET_ID:-default-bmc}"
 SECRET_USERNAME="${SECRET_USERNAME:-root}"
 SECRET_PASSWORD="${SECRET_PASSWORD:-initial0}"

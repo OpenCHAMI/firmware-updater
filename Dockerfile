@@ -17,6 +17,7 @@ COPY --chown=firmware:firmware .version /home/firmware/.version
 COPY --chown=firmware:firmware device-profiles/ /home/firmware/device-profiles/
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
+	&& mkdir -p /home/firmware/data \
 	&& chown -R firmware:firmware /home/firmware
 
 USER firmware
@@ -26,8 +27,8 @@ USER firmware
 # ---------------------------------------------------------------------------
 ENV FIRMWARE_UPDATER_HOST=0.0.0.0 \
 	FIRMWARE_UPDATER_PORT=8080 \
-	FIRMWARE_UPDATER_DATABASE_URL="file:/home/firmware/data.db?cache=shared&_fk=1" \
-	FIRMWARE_UPDATER_SECRETS_FILE=/home/firmware/secrets.json \
+	FIRMWARE_UPDATER_DATABASE_URL="file:/home/firmware/data/data.db?cache=shared&_fk=1" \
+	FIRMWARE_UPDATER_SECRETS_FILE=/home/firmware/data/secrets.json \
 	FIRMWARE_UPDATER_DEVICE_PROFILES_DIR=/home/firmware/device-profiles \
 	FIRMWARE_UPDATER_DEBUG=false \
 	FIRMWARE_UPDATER_TIMEOUT=600 \

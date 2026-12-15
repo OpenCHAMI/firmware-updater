@@ -80,8 +80,8 @@ type CampaignChildJob struct {
 	Target         string `json:"target"`
 	JobUID         string `json:"jobUID"`
 	JobState       string `json:"jobState"`
-	ErrorDetail    string `json:"errorDetail,omitempty"`
-	Message        string `json:"message,omitempty"`
+	ErrorDetail    string `json:"errorDetail"`
+	Message        string `json:"message"`
 	CurrentVersion string `json:"currentVersion"`
 	UpdateVersion  string `json:"updateVersion,omitempty"`
 }

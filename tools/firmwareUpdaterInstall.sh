@@ -5,10 +5,11 @@ set -euo pipefail
 # disabled; the updater reaches the registry by its container IP address.
 #
 # Usage:
-#   tools/podman-compose.sh up
-#   tools/podman-compose.sh down [--volumes]
-#   tools/podman-compose.sh logs [registry|firmware-updater]
-#   tools/podman-compose.sh status
+#   tools/firmwareUpdaterInstall.sh up
+#   tools/firmwareUpdaterInstall.sh down [--volumes]
+#   tools/firmwareUpdaterInstall.sh logs [registry|firmware-updater]
+#   tools/firmwareUpdaterInstall.sh status
+# Set FIRMWARE_IMAGE to pin a release instead of using the latest image.
 
 NETWORK_NAME="firmware-net"
 REGISTRY_VOLUME="registry-data"
@@ -16,7 +17,7 @@ FIRMWARE_VOLUME="firmware-data"
 REGISTRY_CONTAINER="oras-registry"
 FIRMWARE_CONTAINER="firmware-updater"
 REGISTRY_IMAGE="ghcr.io/oras-project/registry:latest"
-FIRMWARE_IMAGE="ghcr.io/openchami/firmware-updater:latest"
+FIRMWARE_IMAGE="${FIRMWARE_IMAGE:-ghcr.io/openchami/firmware-updater:latest}"
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CERTS_DIR="${PROJECT_ROOT}/certs"
@@ -120,8 +121,8 @@ cmd_up() {
         exit 1
     fi
 
-    echo "Starting $FIRMWARE_CONTAINER..."
-    podman run -d --replace \
+    echo "Starting $FIRMWARE_CONTAINER from $FIRMWARE_IMAGE..."
+    podman run -d --replace --pull=always \
         --name "$FIRMWARE_CONTAINER" \
         --network "$NETWORK_NAME" \
         --restart unless-stopped \
@@ -132,8 +133,8 @@ cmd_up() {
         -e FIRMWARE_UPDATER_REGISTRY_HOST="${registry_ip}:5000/firmware" \
         -e FIRMWARE_UPDATER_REPOSITORY_INSECURE_TLS=true \
         -e FIRMWARE_UPDATER_DEBUG=true \
-        -v "${FIRMWARE_VOLUME}:/home/firmware" \
-        -v "${SECRETS_FILE}:/home/firmware/secrets.json:rw,U" \
+        -v "${FIRMWARE_VOLUME}:/home/firmware/data" \
+        -v "${SECRETS_FILE}:/home/firmware/data/secrets.json:rw,U" \
         "$FIRMWARE_IMAGE"
 
     echo "Both containers are running."
