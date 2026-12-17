@@ -9,7 +9,7 @@ go 1.26.5
 require (
 	entgo.io/ent v0.14.6
 	github.com/OpenCHAMI/magellan v0.11.2
-	github.com/getkin/kin-openapi v0.152.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/mattn/go-sqlite3 v1.14.52
 	github.com/openchami/fabrica v0.4.9
