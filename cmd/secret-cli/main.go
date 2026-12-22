@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/OpenCHAMI/magellan/pkg/secrets"
+	"github.com/openchami/magellan/pkg/secrets"
 )
 
 type credentialPayload struct {

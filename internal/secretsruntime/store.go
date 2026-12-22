@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/OpenCHAMI/magellan/pkg/secrets"
+	"github.com/openchami/magellan/pkg/secrets"
 )
 
 var (
